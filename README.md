@@ -8,6 +8,13 @@ These three formats can be opened directly on computers, phones, TVs, USB drives
 
 New in v2.0: A built-in “universal parsing engine” covering over a thousand websites. It can now recognize most mainstream video/audio/image websites, rather than only ordinary article/image webpages.
 
+<a href="images/computer.png">
+  <img src="images/computer.png" width="400" alt="演示截图">
+</a>
+<a href="images/mobile.jpg">
+  <img src="images/mobile.jpg" width="400" alt="演示截图">
+</a>
+
 【How to use】
 1. Double-click “Web Media Downloader.exe” to open it (the first launch is a little slow; this is normal).
 2. Paste a webpage address and click “Scan Webpage”.
