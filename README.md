@@ -1,123 +1,156 @@
-Web Asset Grabber — User Guide
-=================================
+# Web Asset Grabber（网址媒体下载器）
 
-【What it does】
-Paste a webpage address, and the program will automatically find the images, audio, and video on it, list them for preview, and let you check the items you want and save them to your computer with one click. When saving, formats are automatically standardized:
-    Images → .jpg      Audio → .mp3      Video → .mp4
-These three formats can be opened directly on computers, phones, TVs, USB drives, projectors, and so on.
+一个用 Python 编写的跨平台媒体识别与下载工具：把网页或视频链接粘贴进来，程序会自动找出页面中的图片、音频、视频，支持预览、试看、自由勾选，并统一保存为适合电脑、手机、电视播放的格式：
 
-New in v2.0: A built-in “universal parsing engine” covering over a thousand websites. It can now recognize most mainstream video/audio/image websites, rather than only ordinary article/image webpages.
+- 图片 → `.jpg`
+- 音频 → `.mp3`
+- 视频 → `.mp4`
 
-<a href="images/computer.png">
-  <img src="images/computer.png" width="400" alt="演示截图">
-</a>
-<a href="images/mobile.jpg">
-  <img src="images/mobile.jpg" width="400" alt="演示截图">
-</a>
+![电脑版界面](images/computer.png)
+![手机版界面](images/mobile.jpg)
 
-【How to use】
-1. Double-click “Web Media Downloader.exe” to open it (the first launch is a little slow; this is normal).
-2. Paste a webpage address and click “Scan Webpage”.
-3. After the list appears, click a row with the mouse, and the preview area on the right will show:
-      · Image → thumbnail
-      · Video → a frame from the video (including duration, resolution, and codec)
-      · Audio → waveform (including duration and bitrate)
-   To preview/listen first, click “Preview / Listen (open with system player)” at the bottom right:
-   Images and audio will open as complete files; for video, only the first 30 seconds are captured, so it opens in a few seconds without wasting traffic.
-4. Scanned files are unchecked by default. Only the ones you check will be downloaded
-   (click the checkbox, or double-click the whole row; you can also use the filters above and “Select images only / Select audio only / Select video only”).
-   The “Start Download” button shows “N selected” in real time.
-5. Choose the save location (default: Desktop\Web Downloads), click “Start Download”, and when it finishes you can open the folder directly.
+## 下载最新版
 
-【Supported websites】
-■ Tested and directly downloadable:
-   Bilibili (videos automatically merge video + audio, or you can download MP3 separately), QQ Music (songs + MVs),
-   Kugou Music (songs), NetEase Cloud Music, Kuwo Music, Youku, iQIYI, Tencent Video, Weibo, Ximalaya,
-   AcFun, Douyin/TikTok, YouTube, Instagram, X (Twitter), Facebook,
-   Twitch, Vimeo, Dailymotion, etc., as well as images, audio, and video on various ordinary webpages.
+| 平台 | 安装包 | 版本 | 环境要求 |
+| --- | --- | --- | --- |
+| Windows 电脑版 | [网址媒体下载器.exe](./网址媒体下载器.exe) | v2.3 | Windows 10 / 11，无需安装 Python 或播放器，双击即可使用 |
+| Android 手机版 | [网址媒体下载器-手机版.apk](./网址媒体下载器-手机版.apk) | v3.2（versionCode 3） | Android 7.0 及以上，64 位（arm64）手机 |
 
-■ Some of these require additional conditions:
-   · Douyin, X (Twitter), Instagram, and some Bilibili high-definition content require login information.
-     Please follow the method in “Using browser login information” below, check the option, and then scan.
-   · For foreign websites such as YouTube, Instagram, X, and TikTok, your network must be able to access them
-     (in mainland China, a proxy/VPN is generally required); otherwise, it will show “Cannot connect to this website”.
-   · Some content on Tencent Video, iQIYI, and Youku has copyright/region/membership restrictions,
-     and the available quality is also limited (generally the free playable quality).
+文件校验值见 [SHA256SUMS.txt](./SHA256SUMS.txt)。
 
-■ Content that requires “login information”:
-   Websites such as Douyin, X (Twitter), and Instagram that require an account login to view;
-   a very small number of Kugou songs also require it (see “How to use Kugou Music” below).
+### 电脑版使用
 
-■ Currently unavailable:
-   Migu Music. Its stream retrieval API requires an account signature. The program will clearly show “No content obtained” and will not pretend to succeed. It is recommended to use another platform or search directly for a resource with the same name.
+1. 双击 `网址媒体下载器.exe`（首次启动需要解包内置组件，等待 3~8 秒属正常）。
+2. 粘贴网址；整段“标题 + 短链接”的分享文字也可直接粘贴，程序会自动提取真实链接。
+3. 点“扫描网页”，扫描结果**默认全部不勾选**。
+4. 点任意一行可在右侧预览：
+   - 图片：缩略图
+   - 视频：视频画面截图 + 时长 / 分辨率 / 编码
+   - 音频：波形图 + 时长 / 码率
+5. 可点“试看 / 试听”（视频只截取前 30 秒），确认后勾选文件并点“开始下载”。
+6. 默认保存到 `桌面\网页下载`，可自行修改保存位置。
 
-【Using browser login information (optional, off by default)】
-For websites such as Douyin, X (Twitter), and Instagram, the video address cannot be seen without logging in. The program provides an option to solve this:
-   1. First log in to these websites in the browser you want to use (for example, open Douyin in Edge and watch a few videos).
-   2. It is recommended to close that browser first (its data files will be locked while it is running).
-   3. Check “Use browser login information (for sites requiring login)” at the top of the program,
-      select the browser on the right (edge / chrome / firefox), and confirm the prompt.
-Privacy note: When checked, the program only reads the login status (Cookie) for the corresponding website in that browser,
-and uses it only for this scan and download; the program will not upload, save separately, or send this information to any third party.
-When unchecked, the program does not read browser data at all.
+### 手机版使用
 
-【How to use Kugou Music】
-Kugou song links come in several forms, and the program recognizes all of them:
-   · https://www.kugou.com/song/#fvk2v39d        ← currently the most common form (# followed by the song ID)
-   · https://www.kugou.com/mixsong/fvk2v39d.html ← web version song page
-   · https://www.kugou.com/song/#hash=xxxx&album_id=1 （old player page）
-How to use: Open the song you want to download in the Kugou webpage, copy the address in the address bar directly into the program, and click “Scan Webpage”.
-A list entry “Artist - Song Title.mp3” will appear (Type = Audio, Source = “Kugou Music direct link”). Check it and download; it will be saved as MP3 (generally standard 128 kbps audio quality).
+1. 将 `网址媒体下载器-手机版.apk` 发送到手机并安装；如提示“未知来源应用”，允许本次安装即可。
+2. 粘贴网址或整段分享文字，点“识别”。
+3. 点任意一行打开预览，可“试看 / 试听”或直接勾选；支持“全部 / 图片 / 音频 / 视频”筛选，“全选”作用于当前筛选结果。
+4. 点“开始下载”，下载过程可随时停止。
+5. 保存位置：
+   - 图片 → 系统相册，`Pictures/网址媒体下载器`
+   - 视频 → 系统相册，`Movies/网址媒体下载器`
+   - 音频 → `手机存储/Download/网址媒体下载器`
+6. 识别或下载失败时，点状态栏右侧的“日志”查看具体原因。
 
-   · Most free songs can be downloaded without logging in (the program automatically reads the song ID, song title, and album information);
-   · If a song shows “Kugou did not provide an audio address”, it is membership/copyright restricted;
-     just switch to a free song that can be played directly on the webpage;
-   · If you want to try again, follow the method in “Sites that require login” below, check “Use browser login information”,
-     and scan again with your login status.
+## 支持的网站
 
-【Using Douyin / X and other sites that require login (detailed steps)】
-   1. First log in to the website in a browser (for example, the Douyin web version), open the content you want to download, and confirm it plays normally.
-   2. [Important] Completely exit the browser (Chrome / Edge locks its login data while running;
-      if you do not exit, the program cannot read it). Also exit the icon in the notification area at the bottom-right of the screen.
-   3. Open this program, check “Use browser login information (for sites requiring login)”,
-      select the browser you just used to log in on the right (edge / chrome / firefox),
-      and confirm the explanatory prompt displayed by the program.
-   4. Copy the page address of that work, paste it into the program, and scan again.
-   5. The corresponding video/audio entry will appear in the list (the source shows which website it is from).
-      Check it and download.
-   Notes:
-   · You can download content that plays normally after login; for membership-only, paid, or copyright-restricted content,
-     the API will not provide an address, and the program will state the reason and return code in the log;
-   · The program log will show “Browser login information read (N items; ...)”, which means the login status has been read;
-   · If it keeps saying login is required, it is most likely because the browser was not completely exited,
-     or that browser is not logged in to the website.
+### 已在本机实测可用
 
-【Common reasons for not being able to fetch content】
-· The website requires login (check the option above).
-· Foreign websites are currently unreachable on your network (a proxy/VPN is required).
-· The content is membership-only, paid, region-restricted, or has been removed.
-· The API of an individual website has changed (such sites update; the program uses a universal parsing engine,
-  and upgrading the engine version in the future will support more sites).
-In these cases, the program will explain the reason in the log area below and will not fail silently.
+- **B 站**：下载视频时自动合并画面与声音为 mp4，也可只下载音频并转为 mp3
+- **QQ 音乐**：歌曲 → mp3，MV → mp4
+- **酷狗音乐**：支持 `https://www.kugou.com/song/#编号`、`/mixsong/编号.html`、`#hash=...` 等链接
+- **网易云音乐**：歌曲 → mp3
+- **酷我音乐**：歌曲 → mp3
+- **普通网页**：页面中的图片、背景图、音频、视频
 
-【Sharing with others】
-You only need to send this single file, “Web Media Downloader.exe”, to the other person (or copy it to a USB drive).
-The other person's computer does not need Python or any player/conversion/parsing software installed; just double-click to use.
-The file is about 70 MB because the media conversion engine and universal parsing engine are built in.
-It is recommended to transfer it via cloud drive / WeChat file / USB drive. Do not rename it or split it into compressed parts.
+### 已内置解析器，需满足网络 / 登录 / 地区条件
 
-【First-run tips】
-1. The first launch takes 3–8 seconds (Windows unpacks the built-in components each time; this is normal).
-2. If Windows shows “Windows protected your PC”, click “More info” → “Run anyway”
-   (this is a self-packaged program and has not purchased a digital signature certificate).
-3. Download speed depends on how fast you can access the website; the program itself does not limit speed.
+通用解析引擎内置了 1700+ 站点规则，包括：
 
-【Please comply】
-Please download only content you have the right to save (your own materials, publicly available free resources, or files you are authorized to use),
-and respect the websites' terms of use and copyright. Content on Bilibili, Douyin, Tencent Video, iQIYI, QQ Music, NetEase Cloud Music,
-YouTube, Instagram, X, and other websites is copyrighted by the respective rights holders. Do not use it for redistribution or commercial purposes.
+YouTube、Instagram、X（Twitter）、TikTok、抖音、Facebook、Twitch、Vimeo、Dailymotion、优酷、爱奇艺、腾讯视频、微博、喜马拉雅、AcFun 等。
 
-Technical information: Python 3.13 + Tkinter GUI; requests + BeautifulSoup for webpage fetching;
-Pillow for image and thumbnail processing; FFmpeg 7.1 for audio/video conversion, frame capture, and waveforms;
-yt-dlp as the universal parsing engine (including 1700+ site parsers); PyInstaller packages it as a single-file exe.
-Source file: Web Media Downloader-source.py (can be opened with Notepad or a Python editor).
+这类站点能否下载取决于：
+
+- 当前网络能否访问该网站（YouTube / Instagram / X / TikTok 等在国内通常需要代理）
+- 是否需要登录（抖音、X、Instagram 等通常需要）
+- 内容是否属于会员专享、付费、版权限制、地区限制或已下架
+
+### 目前不支持
+
+- **咪咕音乐**：取流接口需要账号签名，程序会在日志中明确提示未获取到内容
+- 会员专享、付费购买、版权或地区受限的内容
+
+## 登录状态（Cookie）
+
+### 电脑版
+
+1. 先在 Edge / Chrome / Firefox 中登录目标网站并打开内容，确认可以播放。
+2. 建议先完全退出该浏览器，避免数据文件被占用。
+3. 勾选程序顶部的“使用浏览器登录信息（需登录的站点）”，选择对应浏览器并确认提示。
+4. 未勾选时程序不会读取浏览器数据；登录信息仅用于本次扫描和下载，不上传或另存。
+
+### 手机版
+
+1. 打开右上角“设置” → “登录状态（可选）”。
+2. 填入登录网址（例如 `https://www.douyin.com/`），点“打开登录页面”。
+3. 在应用内页面完成登录后点右上角“完成”，程序会自动填入 Cookie；也可以手动粘贴 Cookie。
+4. 点“保存设置”后回到首页重新识别。Cookie 仅保存在本机。
+
+## 最新更新
+
+### 手机版 v3.2
+
+- 图片、视频直接写入系统相册（MediaStore / 媒体扫描），不再只放在 Download 文件夹
+- 补齐 Android 版 FFmpeg 缺失的运行库：`libc++_shared.so`、`libcrypto.so.3`、`libandroid-support.so`、`libexpat.so.1`、`libandroid-posix-semaphore.so`，修复“画面与声音合并失败 / CANNOT LINK EXECUTABLE”错误
+- 适配 Android 15 状态栏、挖孔屏、底部导航栏/手势区和输入法安全区域
+- 自动从“标题 + 短链接”的整段分享文字中提取网址
+- B 站短链与 412 拦截自动回退到专用解析接口
+- 新增应用内登录页面、识别/下载日志、筛选与停止功能
+
+### 电脑版 v2.3
+
+- 自动从分享文字中提取真实链接
+- B 站短链 / 412 自动回退
+- 手机版 Pillow 不支持的 WebP / AVIF 等图片格式改由 FFmpeg 兜底转换，保证图片输出 `.jpg`
+
+### 电脑版 v2.2 及之前
+
+- 预览图片缩略图、视频截图、音频波形，支持前 30 秒试看/试听
+- 扫描结果默认不勾选，增加“已选 N 项”提示
+- B 站视频自动合并画面与声音；B 站、QQ 音乐、网易云、酷我、酷狗等站点专用解析
+- 内置 yt-dlp 通用解析引擎，支持 YouTube、Instagram、X 等 1700+ 站点
+
+## 仓库文件
+
+| 文件 | 说明 |
+| --- | --- |
+| [网址媒体下载器.exe](./网址媒体下载器.exe) | Windows 电脑版可执行程序（单文件，内置 Python / yt-dlp / FFmpeg） |
+| [网址媒体下载器-手机版.apk](./网址媒体下载器-手机版.apk) | Android 手机版安装包（原生界面 + Chaquopy Python 3.13 + Android FFmpeg） |
+| [网址媒体下载器-源码.py](./网址媒体下载器-源码.py) | 电脑版 / 手机端共用的解析下载核心源码 |
+| [使用说明.txt](./使用说明.txt) | 电脑版详细说明 |
+| [手机版使用说明.txt](./手机版使用说明.txt) | 手机版详细说明 |
+| [SHA256SUMS.txt](./SHA256SUMS.txt) | 发布文件 SHA-256 校验值 |
+| [LICENSE](./LICENSE) | MIT 许可证 |
+
+## 验证情况
+
+- 电脑版 v2.3 已通过内置自检：链接识别、资源扫描、预览、下载、格式转换正常
+- 手机版 v3.2 已通过 Gradle Release 构建与 APK v2 签名验证
+- 手机版内置的 Android FFmpeg 已完成共享库依赖闭合检查（76 个可达依赖库全部可解析）
+- 手机端桥接逻辑已用真实网址验证扫描、图片/视频/音频预览、试看片段、下载与格式转换
+- 网站接口和页面结构会不定期调整；若个别站点失败，请附上应用内“日志”内容反馈
+
+## 技术栈
+
+- **桌面界面**：Python 3.13 + Tkinter
+- **手机界面**：原生 Android Java UI + Chaquopy（内嵌 CPython 3.13）
+- **网页解析**：requests、BeautifulSoup、站点专用 API + yt-dlp（1700+ 站点解析器）
+- **图片处理**：Pillow；无法直接解码的格式（如 WebP / AVIF）由 FFmpeg 兜底转 `.jpg`
+- **音视频处理**：FFmpeg（桌面版 7.1；手机版为 Android arm64 预编译库）
+- **打包**：Windows 用 PyInstaller 单文件；Android 用 Gradle + Chaquopy + Android SDK 35
+
+## 已知限制
+
+- 手机版目前仅提供 `arm64-v8a`（64 位 ARM）版本，适合绝大多数 Android 7.0+ 手机
+- 国外网站需要手机/电脑网络本身可访问；国内网络环境通常需要代理
+- 登录后的会员专享、付费、版权或地区受限内容无法绕过网站授权
+- 网页由前端脚本动态生成、且没有任何可解析接口时，可能无法列出资源
+- 视频与音频转换依赖 FFmpeg，超长视频的合并/转码耗时取决于手机性能
+
+## 使用须知
+
+请只下载你有权保存的内容（自己的素材、公开免费资源或已获授权文件），遵守目标网站的使用条款与版权规定。B 站、抖音、腾讯视频、爱奇艺、QQ 音乐、网易云音乐、YouTube、Instagram、X 等网站内容版权归各自权利人所有，请勿用于侵权传播或商业用途。
+
+## License
+
+[MIT](./LICENSE) © 2026 jasonsong783

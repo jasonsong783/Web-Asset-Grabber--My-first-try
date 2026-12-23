@@ -28,7 +28,7 @@ import time
 import urllib.parse as up
 
 APP_NAME = "网址媒体下载器"
-APP_VER = "2.2"
+APP_VER = "2.3"
 
 IMAGE_EXT = {
     "jpg", "jpeg", "jpe", "jfif", "png", "gif", "webp", "bmp", "tif", "tiff",
@@ -136,7 +136,10 @@ def find_ffmpeg():
     if _FFMPEG_CACHE:
         return _FFMPEG_CACHE[0]
     candidates = []
-    exe_dir = os.path.dirname(os.path.abspath(sys.argv[0]))
+    mobile_ffmpeg = os.environ.get("MG_FFMPEG", "").strip()
+    if mobile_ffmpeg:
+        candidates.append(mobile_ffmpeg)
+    exe_dir = os.path.dirname(os.path.abspath(sys.argv[0])) if sys.argv else os.getcwd()
     for name in ("ffmpeg.exe", "ffmpeg"):
         candidates.append(resource_path(name))
         candidates.append(os.path.join(exe_dir, name))
@@ -272,6 +275,40 @@ def normalize_url(raw, base: str):
     return up.urlunsplit((parts.scheme, parts.netloc, parts.path, parts.query, ""))
 
 
+URL_IN_TEXT_RE = re.compile(r"https?://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+")
+DOMAIN_IN_TEXT_RE = re.compile(
+    r"(?i)(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?"
+    r"(?:/[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]*)?"
+)
+
+
+def extract_url_from_text(text: str) -> str:
+    """从“标题 + 链接”的整段分享文字中提取真正的网址。"""
+    value = str(text or "").strip()
+    if not value:
+        return ""
+
+    def clean(candidate: str) -> str:
+        candidate = candidate.strip()
+        while candidate and candidate[-1] in ".,;:!?)]}'\"…":
+            candidate = candidate[:-1]
+        return candidate
+
+    for match in URL_IN_TEXT_RE.finditer(value):
+        candidate = clean(match.group(0))
+        rest = candidate.split("://", 1)[-1]
+        if rest and ("." in rest or rest.startswith("localhost")):
+            return candidate
+    for match in DOMAIN_IN_TEXT_RE.finditer(value):
+        candidate = clean(match.group(0))
+        if "." in candidate:
+            return "https://" + candidate
+    if " " not in value and "." in value and \
+            re.fullmatch(r"[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+", value):
+        return "https://" + value
+    return ""
+
+
 def parse_srcset(value) -> list:
     urls = []
     for piece in str(value).split(","):
@@ -305,6 +342,9 @@ def make_session():
         "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
         "Connection": "keep-alive",
     })
+    cookie = os.environ.get("MG_COOKIE_HEADER", "").strip()
+    if cookie:
+        session.headers["Cookie"] = cookie
     return session
 
 
@@ -552,6 +592,17 @@ def kugou_signature(params: dict) -> str:
     return hashlib.md5(text.encode("utf-8")).hexdigest()
 
 
+def cookie_header_dict(header: str) -> dict:
+    result = {}
+    for part in str(header or "").split(";"):
+        if "=" in part:
+            key, value = part.split("=", 1)
+            key = key.strip()
+            if key:
+                result[key] = value.strip()
+    return result
+
+
 def kugou_ids_from_url(page_url: str, base: str) -> dict:
     """从几种酷狗链接里取出歌曲编号。
 
@@ -641,6 +692,8 @@ def kugou_items(session, page_url, base, log, cancel, browser=None):
         return []
 
     cookies = browser_cookie_dict(browser, log) if browser else {}
+    if not cookies and os.environ.get("MG_MOBILE") == "1":
+        cookies = cookie_header_dict(os.environ.get("MG_COOKIE_HEADER", ""))
     if cookies:
         log(f"  已读取浏览器登录信息（共 {len(cookies)} 项；"
             f"kg_mid {'有' if cookies.get('kg_mid') else '无'}、"
@@ -708,9 +761,14 @@ def kugou_items(session, page_url, base, log, cancel, browser=None):
 
     if not play_url:
         if not browser:
-            log(f"  酷狗没有给出音频地址（返回码 {err_code}）。可以试试在上方勾选"
-                "“使用浏览器登录信息（需登录的站点）”并选你登录酷狗用的浏览器，"
-                "再重新扫描；如果还是不行，多半是这首歌属于会员 / 版权受限。")
+            if os.environ.get("MG_MOBILE") == "1":
+                log(f"  酷狗没有给出音频地址（返回码 {err_code}）。可以打开右上角“设置”，"
+                    "用“打开登录页面”登录酷狗并保存 Cookie 后重新识别；"
+                    "如果还是不行，多半是这首歌属于会员 / 版权受限。")
+            else:
+                log(f"  酷狗没有给出音频地址（返回码 {err_code}）。可以试试在上方勾选"
+                    "“使用浏览器登录信息（需登录的站点）”并选你登录酷狗用的浏览器，"
+                    "再重新扫描；如果还是不行，多半是这首歌属于会员 / 版权受限。")
         else:
             log(f"  酷狗接口没有给出音频地址（返回码 {err_code}；"
                 f"已带登录信息 {len(cookies)} 项，其中 kg_mid "
@@ -766,6 +824,15 @@ def ytdlp_module():
         return yt_dlp
     except Exception:
         return None
+
+
+def apply_mobile_ytdlp_cookie(opts: dict) -> None:
+    """手机端没有浏览器 cookie 库，登录状态由界面里的“登录页”收集后注入。"""
+    cookie = os.environ.get("MG_COOKIE_HEADER", "").strip()
+    if cookie:
+        headers = dict(opts.get("http_headers") or {})
+        headers["Cookie"] = cookie
+        opts["http_headers"] = headers
 
 
 class _YtdlpLogger:
@@ -837,7 +904,10 @@ def friendly_ytdlp_error(exc) -> str:
     low = text.lower()
     hint = ""
     if "cookie" in low or "sign in" in low or "login" in low or "account" in low:
-        hint = "（该网站需要登录信息：可以勾选“使用浏览器登录信息”再试）"
+        if os.environ.get("MG_MOBILE") == "1":
+            hint = "（该网站需要登录信息：可以在“设置”里用应用内登录页登录后重试）"
+        else:
+            hint = "（该网站需要登录信息：可以勾选“使用浏览器登录信息”再试）"
     elif "unsupported url" in low or "no video formats" in low:
         hint = "（这个页面通用解析器识别不了，可试试直接粘贴视频 / 音频的播放页地址）"
     elif "timed out" in low or "connection" in low or "resolve" in low:
@@ -901,6 +971,7 @@ def ytdlp_list(session, url: str, log, cancel, browser=None, limit: int = 40) ->
         "cachedir": os.path.join(tempfile.gettempdir(), "网址媒体下载器缓存"),
         "geo_bypass": True,
     }
+    apply_mobile_ytdlp_cookie(opts)
     if browser:
         opts["cookiesfrombrowser"] = (browser,)
     else:
@@ -985,6 +1056,7 @@ def ytdlp_download(item: MediaItem, folder: str, ffmpeg, cancel, log, progress,
         "postprocessor_hooks": [hook],
         "cachedir": os.path.join(tempfile.gettempdir(), "网址媒体下载器缓存"),
     }
+    apply_mobile_ytdlp_cookie(opts)
     if ffmpeg:
         opts["ffmpeg_location"] = ffmpeg
     if browser:
@@ -1034,13 +1106,27 @@ def scan_page(session, page_url: str, scan_css: bool, log, cancel, original_url=
     from bs4 import BeautifulSoup
 
     log(f"正在打开网页：{short_url(page_url)}")
-    resp = safe_request(session, "GET", page_url,
-                        headers={"Accept": "text/html,application/xhtml+xml,*/*;q=0.8"})
-    resp.raise_for_status()
-    if not resp.encoding or resp.encoding.lower() in ("iso-8859-1", "ascii"):
-        resp.encoding = resp.apparent_encoding or resp.encoding
-    page = resp.text
-    base = resp.url
+    page = ""
+    base = page_url
+    try:
+        resp = safe_request(session, "GET", page_url,
+                            headers={"Accept": "text/html,application/xhtml+xml,*/*;q=0.8"})
+        base = resp.url or page_url
+        resp.raise_for_status()
+        if not resp.encoding or resp.encoding.lower() in ("iso-8859-1", "ascii"):
+            resp.encoding = resp.apparent_encoding or resp.encoding
+        page = resp.text
+    except Exception as exc:
+        # 短链跳转后的站点可能拒绝普通网页请求（例如 B 站 412）。
+        # 此时仍保留跳转后的地址，继续走站点专用接口 / 通用解析引擎。
+        response = getattr(exc, "response", None)
+        final_url = getattr(response, "url", None)
+        if final_url:
+            base = final_url
+        detail = str(exc).replace("\n", " ")[:90]
+        log(f"  网页直接打开没成功（{type(exc).__name__}: {detail}），继续尝试专用解析和通用引擎…")
+    if cancel.is_set():
+        raise Cancelled()
 
     try:
         soup = BeautifulSoup(page, "lxml")
@@ -1388,17 +1474,28 @@ def save_original(src: str, folder: str, item: MediaItem, ext: str) -> str:
     return out
 
 
-def convert_image(src: str, folder: str, item: MediaItem, log) -> str:
+def convert_image(src: str, folder: str, item: MediaItem, log, ffmpeg=None, cancel=None) -> str:
     from PIL import Image, ImageOps
+    stem = safe_stem(item.name, "图片")
     try:
         image = Image.open(src)
         image.load()
     except Exception:
-        log("  （不是有效图片，按原格式保存）")
+        # 手机版 Pillow 不带 WebP / AVIF 解码器，交给内置 FFmpeg 转成 jpg
+        if ffmpeg:
+            out = unique_path(folder, stem, ".jpg")
+            ok, msg = run_ffmpeg(ffmpeg, ["-i", src, "-frames:v", "1", "-q:v", "2", out], cancel)
+            if ok and os.path.exists(out) and os.path.getsize(out) > 256:
+                return out
+            if os.path.exists(out):
+                try:
+                    os.remove(out)
+                except Exception:
+                    pass
+        log("  （这个图片格式解不开，按原格式保存）")
         return save_original(src, folder, item, "." + (url_ext(item.url) or "jpg"))
 
     fmt = (image.format or "").upper()
-    stem = safe_stem(item.name, "图片")
     if fmt == "JPEG":
         out = unique_path(folder, stem, ".jpg")
         shutil.move(src, out)
@@ -1578,7 +1675,7 @@ def process_item(item: MediaItem, session, folder: str, ffmpeg, cancel, log, pro
                 log(f"  （实际内容是{'视频' if probed == 'video' else '音频'}，按内容转换）")
         item.kind = kind
         if kind == "image":
-            return convert_image(raw, folder, item, log)
+            return convert_image(raw, folder, item, log, ffmpeg, cancel)
         if kind == "audio":
             return convert_audio(raw, folder, item, ffmpeg, cancel, log)
         return convert_video(raw, folder, item, ffmpeg, cancel, log)
@@ -1784,7 +1881,18 @@ def build_preview(item: MediaItem, session, ffmpeg, cancel):
                 image, note = fetch_image_thumb_url(session, item.thumb_url, item.page)
                 lines.append(note)
             except Exception as exc:
-                lines.append(f"封面没取到（{type(exc).__name__}）")
+                frame = grab_frame(ffmpeg, item.thumb_url,
+                                   {"Referer": item.page, "User-Agent": UA},
+                                   at=0, timeout=45)
+                if frame is not None:
+                    from PIL import Image
+                    raw = Image.open(io.BytesIO(frame))
+                    raw.load()
+                    image = raw.copy()
+                    image.thumbnail((360, 270), Image.LANCZOS)
+                    lines.append("封面（由转换引擎解码）")
+                else:
+                    lines.append(f"封面没取到（{type(exc).__name__}）")
         if item.duration:
             lines.append(f"时长：{format_duration(item.duration)}")
         lines.append("这是通用解析引擎识别出来的内容，"
@@ -1793,8 +1901,19 @@ def build_preview(item: MediaItem, session, ffmpeg, cancel):
             lines.append(f"来源：{item.note}")
         return image, "\n".join(lines)
     if item.kind == "image":
-        image, note = fetch_image_thumb(session, item)
-        lines.append(note)
+        try:
+            image, note = fetch_image_thumb(session, item)
+            lines.append(note)
+        except Exception:
+            frame = grab_frame(ffmpeg, item.url, headers, at=0, timeout=45)
+            if frame is None:
+                raise
+            from PIL import Image
+            raw = Image.open(io.BytesIO(frame))
+            raw.load()
+            image = raw.copy()
+            image.thumbnail((360, 270), Image.LANCZOS)
+            lines.append("图片预览（由转换引擎解码）")
     elif item.kind == "audio":
         info = ffmpeg_media_info(ffmpeg, item.url, headers)
         if info["duration"]:
@@ -1856,6 +1975,7 @@ def ytdlp_preview_clip(item: MediaItem, folder: str, stem: str, ffmpeg, cancel, 
         "logger": _YtdlpLogger(log),
         "cachedir": os.path.join(tempfile.gettempdir(), "网址媒体下载器缓存"),
     }
+    apply_mobile_ytdlp_cookie(opts)
     if ffmpeg:
         opts["ffmpeg_location"] = ffmpeg
     if item.browser:
@@ -2409,13 +2529,11 @@ def run_gui(auto_close: float = 0) -> None:
 
     # ---------------- 扫描逻辑 ----------------
     def start_scan():
-        url = url_var.get().strip()
+        url = extract_url_from_text(url_var.get())
         if not url:
-            messagebox.showinfo(APP_NAME, "请先粘贴网页地址。")
+            messagebox.showinfo(APP_NAME, "没有识别到网址，请粘贴包含 http(s) 的完整链接。")
             return
-        if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", url):
-            url = "https://" + url
-            url_var.set(url)
+        url_var.set(url)
         cancel_flag.clear()
         set_busy(True)
         state["items"] = []
