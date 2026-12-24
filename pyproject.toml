@@ -1,0 +1,18 @@
+[project]
+name = "web-asset-grabber"
+version = "2.4.0"
+description = "Cross-platform web media scanner/downloader for Windows and Android"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "requests>=2.32,<3",
+    "beautifulsoup4>=4.12,<5",
+    "lxml>=5.3,<7",
+    "Pillow>=10.4,<13",
+    "yt-dlp>=2025.1,<2027",
+    "imageio-ffmpeg>=0.5,<1",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]

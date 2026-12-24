@@ -1,0 +1,148 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@drawable/bg_dialog"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="22dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="sans-serif-medium"
+            android:text="设置"
+            android:textColor="@color/ink"
+            android:textSize="20sp" />
+
+        <CheckBox
+            android:id="@+id/scanCssCheck"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:buttonTint="@color/accent"
+            android:text="同时扫描样式表里的图片"
+            android:textColor="@color/ink"
+            android:textSize="14sp" />
+
+        <CheckBox
+            android:id="@+id/probeSizeCheck"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:buttonTint="@color/accent"
+            android:text="显示文件大小"
+            android:textColor="@color/ink"
+            android:textSize="14sp" />
+
+        <CheckBox
+            android:id="@+id/preserveOriginalCheck"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:buttonTint="@color/accent"
+            android:text="保留原格式（不转换，推荐收藏无损/动图时使用）"
+            android:textColor="@color/ink"
+            android:textSize="14sp" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:fontFamily="sans-serif-medium"
+            android:text="登录状态（可选）"
+            android:textColor="@color/ink"
+            android:textSize="15sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:lineSpacingExtra="3dp"
+            android:text="抖音、X（推特）、Instagram 等站点需要登录状态。\n点下面按钮在应用内登录，登录后点右上角“完成”。Cookie 只保存在本机。"
+            android:textColor="@color/muted"
+            android:textSize="12sp" />
+
+        <EditText
+            android:id="@+id/loginUrlInput"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/bg_input"
+            android:hint="登录网址，例如 https://www.douyin.com/"
+            android:inputType="textUri"
+            android:maxLines="1"
+            android:padding="13dp"
+            android:singleLine="true"
+            android:textColor="@color/ink"
+            android:textColorHint="@color/faint"
+            android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/openLoginButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_secondary"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:padding="12dp"
+            android:text="打开登录页面"
+            android:textColor="@color/ink"
+            android:textSize="14sp" />
+
+        <EditText
+            android:id="@+id/cookieInput"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/bg_input"
+            android:gravity="top"
+            android:hint="登录后会自动填入；也可以粘贴 Cookie"
+            android:inputType="textMultiLine|textNoSuggestions"
+            android:minHeight="82dp"
+            android:padding="13dp"
+            android:textColor="@color/ink"
+            android:textColorHint="@color/faint"
+            android:textSize="12sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="图片、视频直接保存到系统相册（Pictures / Movies 下的“网址媒体下载器”）；音频保存到 Download / 网址媒体下载器"
+            android:textColor="@color/muted"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/settingsSave"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="18dp"
+            android:background="@drawable/bg_primary"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:padding="14dp"
+            android:text="保存设置"
+            android:textColor="#FFFFFF"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/settingsCancel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:padding="10dp"
+            android:text="取消"
+            android:textColor="@color/muted"
+            android:textSize="14sp" />
+    </LinearLayout>
+</ScrollView>

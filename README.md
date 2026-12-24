@@ -13,8 +13,8 @@
 
 | 平台 | 安装包 | 版本 | 环境要求 |
 | --- | --- | --- | --- |
-| Windows 电脑版 | [网址媒体下载器.exe](./网址媒体下载器.exe) | v2.3 | Windows 10 / 11，无需安装 Python 或播放器，双击即可使用 |
-| Android 手机版 | [网址媒体下载器-手机版.apk](./网址媒体下载器-手机版.apk) | v3.2（versionCode 3） | Android 7.0 及以上，64 位（arm64）手机 |
+| Windows 电脑版 | [网址媒体下载器.exe](./网址媒体下载器.exe) | v2.4 | Windows 10 / 11，无需安装 Python 或播放器，双击即可使用 |
+| Android 手机版 | [网址媒体下载器-手机版.apk](./网址媒体下载器-手机版.apk) | v3.3（versionCode 4） | Android 7.0 及以上，64 位（arm64）手机 |
 
 文件校验值见 [SHA256SUMS.txt](./SHA256SUMS.txt)。
 
@@ -29,6 +29,7 @@
    - 音频：波形图 + 时长 / 码率
 5. 可点“试看 / 试听”（视频只截取前 30 秒），确认后勾选文件并点“开始下载”。
 6. 默认保存到 `桌面\网页下载`，可自行修改保存位置。
+7. 默认会智能保留动图 GIF、透明图片和无损音频；如果希望所有文件完全保留原始格式，可勾选顶部“保留原格式（不转换）”。
 
 ### 手机版使用
 
@@ -41,6 +42,7 @@
    - 视频 → 系统相册，`Movies/网址媒体下载器`
    - 音频 → `手机存储/Download/网址媒体下载器`
 6. 识别或下载失败时，点状态栏右侧的“日志”查看具体原因。
+7. “设置”里可勾选“保留原格式（不转换）”；默认会智能保留动图、透明图片和无损音频。
 
 ## 支持的网站
 
@@ -77,16 +79,33 @@ YouTube、Instagram、X（Twitter）、TikTok、抖音、Facebook、Twitch、Vim
 1. 先在 Edge / Chrome / Firefox 中登录目标网站并打开内容，确认可以播放。
 2. 建议先完全退出该浏览器，避免数据文件被占用。
 3. 勾选程序顶部的“使用浏览器登录信息（需登录的站点）”，选择对应浏览器并确认提示。
-4. 未勾选时程序不会读取浏览器数据；登录信息仅用于本次扫描和下载，不上传或另存。
+4. 未勾选时程序不会读取浏览器数据；勾选后也只向目标站点域名发送匹配的 Cookie，跨站重定向会清除敏感请求头，不上传或另存。
 
 ### 手机版
 
 1. 打开右上角“设置” → “登录状态（可选）”。
 2. 填入登录网址（例如 `https://www.douyin.com/`），点“打开登录页面”。
 3. 在应用内页面完成登录后点右上角“完成”，程序会自动填入 Cookie；也可以手动粘贴 Cookie。
-4. 点“保存设置”后回到首页重新识别。Cookie 仅保存在本机。
+4. 点“保存设置”后回到首页重新识别。Cookie 仅保存在本机，并且只会发送到原站点根域，不会发给第三方 CDN。
 
 ## 最新更新
+
+### 电脑版 v2.4 / 手机版 v3.3（安全与稳定性加固）
+
+- 修复 Cookie 范围问题：桌面版按目标域名过滤浏览器 Cookie；手机版 Cookie 只作用于原站点根域，不再拼进跨站 CDN 请求头
+- 移除 TLS 证书错误后自动 `verify=False` 的不安全重试；证书错误会明确失败
+- 手动跟随最多 5 次重定向，逐跳校验目标地址；跨站重定向时清除 Cookie、Authorization、Referer
+- 默认拒绝 localhost、回环、私网、链路本地和云元数据地址，并拒绝 URL 内嵌账号密码
+- 增加资源上限：网页 8 MB、CSS 3 MB、媒体条目 1000 条、单文件 4 GB、图片 1 亿像素
+- 网页/样式表/媒体/缩略图读取均带大小边界并及时关闭连接；Range 探测使用流式响应，不再把整个文件读入内存
+- FFmpeg 流媒体协议白名单移除 `file`，并拒绝请求头中的 CR/LF 注入
+- 后台大小探测改为每线程独立 Session；下载线程的界面日志全部经主线程事件队列更新
+- yt-dlp 只认可本次下载新生成且非 `.part` 的文件；临时 Cookie 文件随机命名、权限受限、用后删除
+- 动图 GIF、透明 PNG/WebP、FLAC/WAV 等无损音频默认保留原格式；新增“保留原格式（不转换）”选项
+- `--selftest`、`--previewtest`、`--dltest`、`--uicheck` 失败时返回非零退出码
+- 仓库新增依赖清单、离线测试、GitHub Actions、Windows 构建脚本、第三方许可声明和完整 Android 源码
+
+### 手机版 v3.2
 
 ### 手机版 v3.2
 
@@ -120,14 +139,30 @@ YouTube、Instagram、X（Twitter）、TikTok、抖音、Facebook、Twitch、Vim
 | [使用说明.txt](./使用说明.txt) | 电脑版详细说明 |
 | [手机版使用说明.txt](./手机版使用说明.txt) | 手机版详细说明 |
 | [SHA256SUMS.txt](./SHA256SUMS.txt) | 发布文件 SHA-256 校验值 |
+| [requirements.txt](./requirements.txt) / [requirements-dev.txt](./requirements-dev.txt) | 源码运行与开发/测试依赖 |
+| [tests/test_security.py](./tests/test_security.py) | Cookie 域隔离、重定向清头、内网拒绝、资源上限、格式保持等离线测试 |
+| [android/](./android/) | Android 手机版完整源码与运行库准备脚本 |
+| [scripts/build_windows.ps1](./scripts/build_windows.ps1) | Windows 源码测试与 PyInstaller 打包脚本 |
+| [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) | FFmpeg、yt-dlp、Chaquopy 等第三方组件许可说明 |
 | [LICENSE](./LICENSE) | MIT 许可证 |
+
+## 安全与隐私设计
+
+- **TLS**：始终校验证书，不自动降级为不安全连接
+- **Cookie**：按目标站点域筛选；跨站重定向清除 `Cookie` / `Authorization` / `Referer`
+- **SSRF 防护**：默认只允许公网 http/https，拒绝本机、内网、链路本地、元数据地址及 URL 凭据
+- **资源边界**：网页、CSS、媒体条目、单文件大小和图片像素均有上限
+- **FFmpeg**：流媒体输入不允许 `file` 协议，请求头禁止换行注入
+- **并发**：大小探测使用独立会话；界面更新统一经主线程队列
+- **自检**：失败场景返回非零退出码，可用于 CI 或脚本判断
 
 ## 验证情况
 
-- 电脑版 v2.3 已通过内置自检：链接识别、资源扫描、预览、下载、格式转换正常
-- 手机版 v3.2 已通过 Gradle Release 构建与 APK v2 签名验证
+- 电脑版 v2.4 已通过内置自检：链接识别、资源扫描、下载与格式保持正常；界面自检通过
+- 手机版 v3.3 已通过 Gradle Release 构建与 APK v2 签名验证
 - 手机版内置的 Android FFmpeg 已完成共享库依赖闭合检查（76 个可达依赖库全部可解析）
 - 手机端桥接逻辑已用真实网址验证扫描、图片/视频/音频预览、试看片段、下载与格式转换
+- `tests/test_security.py` 的 10 项离线测试全部通过，覆盖 Cookie 域隔离、TLS/重定向策略、内网拒绝、超限文件关闭响应、动图/透明图/无损音频保持
 - 网站接口和页面结构会不定期调整；若个别站点失败，请附上应用内“日志”内容反馈
 
 ## 技术栈
@@ -138,6 +173,17 @@ YouTube、Instagram、X（Twitter）、TikTok、抖音、Facebook、Twitch、Vim
 - **图片处理**：Pillow；无法直接解码的格式（如 WebP / AVIF）由 FFmpeg 兜底转 `.jpg`
 - **音视频处理**：FFmpeg（桌面版 7.1；手机版为 Android arm64 预编译库）
 - **打包**：Windows 用 PyInstaller 单文件；Android 用 Gradle + Chaquopy + Android SDK 35
+- **测试与 CI**：pytest / unittest 离线安全测试，GitHub Actions 自动运行
+
+## 从源码构建与测试
+
+```powershell
+python -m pip install -r requirements-dev.txt
+python -m pytest -q
+.\scripts\build_windows.ps1
+```
+
+Android 工程位于 [android/](./android/)，构建步骤和 Keystore 环境变量见 [android/README.md](./android/README.md)。
 
 ## 已知限制
 
@@ -146,6 +192,7 @@ YouTube、Instagram、X（Twitter）、TikTok、抖音、Facebook、Twitch、Vim
 - 登录后的会员专享、付费、版权或地区受限内容无法绕过网站授权
 - 网页由前端脚本动态生成、且没有任何可解析接口时，可能无法列出资源
 - 视频与音频转换依赖 FFmpeg，超长视频的合并/转码耗时取决于手机性能
+- 通用站点解析由 yt-dlp 完成，其内部网络请求受 yt-dlp 自身策略管理；本程序对入口 URL、直链和自带下载路径执行安全校验
 
 ## 使用须知
 

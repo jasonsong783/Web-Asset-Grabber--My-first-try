@@ -14,12 +14,14 @@ import ctypes
 import hashlib
 import html as html_mod
 import io
+import ipaddress
 import json
 import os
 import queue
 import random
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -28,7 +30,7 @@ import time
 import urllib.parse as up
 
 APP_NAME = "网址媒体下载器"
-APP_VER = "2.3"
+APP_VER = "2.4"
 
 IMAGE_EXT = {
     "jpg", "jpeg", "jpe", "jfif", "png", "gif", "webp", "bmp", "tif", "tiff",
@@ -61,6 +63,15 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 
 IS_WIN = os.name == "nt"
 NO_WINDOW = 0x08000000 if IS_WIN else 0
+
+# 安全与资源边界
+MAX_PAGE_BYTES = 8 * 1024 * 1024
+MAX_CSS_BYTES = 3 * 1024 * 1024
+MAX_DOWNLOAD_BYTES = 4 * 1024 * 1024 * 1024
+MAX_MEDIA_ITEMS = 1000
+MAX_REDIRECTS = 5
+MAX_IMAGE_PIXELS = 100_000_000
+ALLOW_PRIVATE_URLS = False
 
 EXT_IN_URL_RE = re.compile(r"\.([A-Za-z0-9]{2,5})(?=$|[?#&])")
 CSS_URL_RE = re.compile(r"""url\(\s*(['"]?)(.*?)\1\s*\)""", re.I | re.S)
@@ -176,7 +187,7 @@ def ffmpeg_caps(ffmpeg: str) -> dict:
         caps["lame"] = "libmp3lame" in out
         caps["aac"] = (" aac " in out) or ("libfdk_aac" in out)
     except Exception:
-        caps = {"x264": True, "lame": True, "aac": True}
+        pass
     _FFMPEG_CAPS.update(caps)
     return _FFMPEG_CAPS
 
@@ -252,6 +263,86 @@ def classify_url(url: str, hint=None):
     return hint
 
 
+class UnsafeURL(ValueError):
+    """URL 不符合下载器的网络访问策略。"""
+
+
+def _validate_remote_url(url: str) -> None:
+    """仅允许公网 http/https 地址，拒绝内网、回环、元数据地址和 URL 凭据。"""
+    parts = up.urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise UnsafeURL("只允许 http/https URL")
+    if parts.username or parts.password:
+        raise UnsafeURL("URL 不允许携带用户名或密码")
+    allow_private = ALLOW_PRIVATE_URLS or os.environ.get("MG_ALLOW_PRIVATE_HOSTS") == "1"
+    if allow_private:
+        return
+    host = parts.hostname.rstrip(".").lower()
+    if host in {"localhost", "localhost.localdomain"} or host.endswith(".localhost"):
+        raise UnsafeURL("拒绝访问本机地址")
+    try:
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+    except ValueError as exc:
+        raise UnsafeURL("URL 端口无效") from exc
+    if not 1 <= port <= 65535:
+        raise UnsafeURL("URL 端口无效")
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise UnsafeURL(f"无法解析目标主机：{host}") from exc
+    checked = False
+    for info in infos:
+        try:
+            address = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            continue
+        checked = True
+        if not address.is_global:
+            raise UnsafeURL(f"拒绝访问非公网地址：{address}")
+    if not checked:
+        raise UnsafeURL(f"目标主机没有可用地址：{host}")
+
+
+def _url_authority(url: str) -> tuple:
+    parts = up.urlsplit(url)
+    port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
+    return parts.scheme.lower(), (parts.hostname or "").lower(), port
+
+
+_MULTI_PART_SUFFIXES = {
+    "com.cn", "net.cn", "org.cn", "gov.cn", "com.hk", "com.tw", "co.uk",
+    "co.jp", "com.au", "co.nz", "com.br", "com.sg", "com.my",
+}
+
+
+def _site_root(host: str) -> str:
+    labels = [part for part in (host or "").lower().rstrip(".").split(".") if part]
+    if len(labels) <= 2:
+        return ".".join(labels)
+    suffix = ".".join(labels[-2:])
+    if suffix in _MULTI_PART_SUFFIXES and len(labels) >= 3:
+        return ".".join(labels[-3:])
+    return suffix
+
+
+def _mobile_cookie_for(url: str) -> str:
+    """手机端手填/登录页取得的 Cookie 只发给同一站点根域，不发给第三方 CDN。"""
+    header = os.environ.get("MG_COOKIE_HEADER", "").strip()
+    origin = os.environ.get("MG_COOKIE_ORIGIN_HOST", "").strip().lower()
+    if not header or not origin:
+        return ""
+    host = (up.urlparse(url).hostname or "").lower()
+    return header if _site_root(host) == _site_root(origin) else ""
+
+
+def scoped_cookie_header(header: str, target_url: str, origin_host: str) -> str:
+    """测试与复用：把一段 Cookie 头限制在原站点根域内。"""
+    if not header or not origin_host:
+        return ""
+    host = (up.urlparse(target_url).hostname or "").lower()
+    return header if _site_root(host) == _site_root(origin_host) else ""
+
+
 def normalize_url(raw, base: str):
     if not raw:
         return None
@@ -271,6 +362,8 @@ def normalize_url(raw, base: str):
     except Exception:
         return None
     if parts.scheme not in ("http", "https") or not parts.netloc:
+        return None
+    if parts.username or parts.password:
         return None
     return up.urlunsplit((parts.scheme, parts.netloc, parts.path, parts.query, ""))
 
@@ -333,8 +426,6 @@ def guess_name(url: str, kind: str, index: int) -> str:
 
 def make_session():
     import requests
-    from requests.packages import urllib3
-    urllib3.disable_warnings()
     session = requests.Session()
     session.headers.update({
         "User-Agent": UA,
@@ -342,21 +433,63 @@ def make_session():
         "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
         "Connection": "keep-alive",
     })
-    cookie = os.environ.get("MG_COOKIE_HEADER", "").strip()
-    if cookie:
-        session.headers["Cookie"] = cookie
     return session
 
 
 def safe_request(session, method: str, url: str, **kwargs):
-    import requests
+    """校验证书与目标地址，手动跟随有限次数重定向，跨站时清除敏感请求头。"""
     kwargs.setdefault("timeout", (12, 40))
-    kwargs.setdefault("allow_redirects", True)
+    follow = kwargs.pop("allow_redirects", True)
+    headers = dict(kwargs.get("headers") or {})
+    kwargs["headers"] = headers
+    current = url
+    origin_authority = _url_authority(url)
+    for _ in range(MAX_REDIRECTS + 1):
+        _validate_remote_url(current)
+        hop_headers = dict(headers)
+        cookie = _mobile_cookie_for(current)
+        if cookie and not any(k.lower() == "cookie" for k in hop_headers):
+            hop_headers["Cookie"] = cookie
+        kwargs["headers"] = hop_headers
+        response = session.request(method, current, allow_redirects=False, **kwargs)
+        if not follow or response.status_code not in {301, 302, 303, 307, 308}:
+            return response
+        location = response.headers.get("Location")
+        if not location:
+            return response
+        next_url = up.urljoin(current, location)
+        next_authority = _url_authority(next_url)
+        response.close()
+        if next_authority != origin_authority:
+            headers = {
+                key: value for key, value in headers.items()
+                if key.lower() not in {"cookie", "authorization", "referer"}
+            }
+            origin_authority = next_authority
+        current = next_url
+    raise UnsafeURL("重定向次数超过限制")
+
+
+def read_response_bytes(response, limit: int) -> bytes:
+    """按上限流式读取响应体；超过上限立即中止并关闭连接。"""
     try:
-        return session.request(method, url, **kwargs)
-    except requests.exceptions.SSLError:
-        kwargs["verify"] = False
-        return session.request(method, url, **kwargs)
+        declared = int(response.headers.get("Content-Length") or 0)
+    except (TypeError, ValueError):
+        declared = 0
+    if declared and declared > limit:
+        response.close()
+        raise RuntimeError(f"响应超过大小上限（{human_size(limit)}）")
+    data = bytearray()
+    try:
+        for chunk in response.iter_content(131072):
+            if not chunk:
+                continue
+            if len(data) + len(chunk) > limit:
+                raise RuntimeError(f"响应超过大小上限（{human_size(limit)}）")
+            data.extend(chunk)
+    finally:
+        response.close()
+    return bytes(data)
 
 
 BILI_VIDEO_RE = re.compile(r"/video/(BV[0-9A-Za-z]{10}|av\d+)", re.I)
@@ -398,6 +531,8 @@ def bilibili_items(session, page_url, base, log, cancel):
                                    "duration": data.get("duration")}]
     out = []
     for index, page in enumerate(pages[:50], 1):
+        if cancel.is_set():
+            break
         cid = page.get("cid")
         if not cid:
             continue
@@ -570,17 +705,24 @@ KUGOU_SALT = "NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt"
 KUGOU_HASH_RE = re.compile(r"([0-9a-fA-F]{32})")
 
 
-def browser_cookie_dict(browser, log):
-    """读取浏览器里的 Cookie（只有在用户勾选同意后才会走到这里）。"""
+def browser_cookie_dict(browser, log, target_domain="kugou.com"):
+    """读取浏览器 Cookie，并只保留目标站点域匹配的条目。"""
     yt_dlp = ytdlp_module()
     if not yt_dlp or not browser:
         return {}
+    target_domain = target_domain.lower().lstrip(".")
     try:
         with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True,
                                "cookiesfrombrowser": (browser,),
                                "logger": _YtdlpLogger(log)}) as ydl:
             jar = ydl.cookiejar
-            return {cookie.name: cookie.value for cookie in jar if cookie.value}
+            result = {}
+            for cookie in jar:
+                domain = (cookie.domain or "").lower().lstrip(".")
+                if cookie.value and (
+                        domain == target_domain or domain.endswith("." + target_domain)):
+                    result[cookie.name] = cookie.value
+            return result
     except Exception as exc:
         log(f"  读取浏览器登录信息失败（{type(exc).__name__}）："
             "浏览器可能正在运行，退出浏览器后再试一次")
@@ -691,9 +833,11 @@ def kugou_items(session, page_url, base, log, cancel, browser=None):
             "（地址形如 https://www.kugou.com/song/#编号），再复制地址过来。")
         return []
 
-    cookies = browser_cookie_dict(browser, log) if browser else {}
+    cookies = browser_cookie_dict(browser, log, "kugou.com") if browser else {}
     if not cookies and os.environ.get("MG_MOBILE") == "1":
-        cookies = cookie_header_dict(os.environ.get("MG_COOKIE_HEADER", ""))
+        origin = os.environ.get("MG_COOKIE_ORIGIN_HOST", "").lower()
+        if origin and _site_root(origin) == "kugou.com":
+            cookies = cookie_header_dict(os.environ.get("MG_COOKIE_HEADER", ""))
     if cookies:
         log(f"  已读取浏览器登录信息（共 {len(cookies)} 项；"
             f"kg_mid {'有' if cookies.get('kg_mid') else '无'}、"
@@ -786,8 +930,6 @@ def kugou_items(session, page_url, base, log, cancel, browser=None):
         name = f"{author} - {song}".strip(" -") or f"酷狗音乐_{khash[:8]}"
     item = MediaItem(play_url, "audio", f"{clean_text(name)}.mp3", "酷狗音乐直链", base)
     item.extra_headers = {"Referer": "https://www.kugou.com/"}
-    if cookie_header:
-        item.extra_headers["Cookie"] = cookie_header
     try:
         item.size = int(data.get("file_size") or data.get("fileSize") or 0) or None
     except (TypeError, ValueError):
@@ -826,13 +968,40 @@ def ytdlp_module():
         return None
 
 
-def apply_mobile_ytdlp_cookie(opts: dict) -> None:
-    """手机端没有浏览器 cookie 库，登录状态由界面里的“登录页”收集后注入。"""
+def write_netscape_header_file(cookie_header: str, origin_host: str) -> str:
+    """把手填 Cookie 写成只作用于站点根域的临时文件。"""
+    root = _site_root(origin_host)
+    if not root or not cookie_header.strip():
+        return ""
+    fd, path = tempfile.mkstemp(prefix="mgck_", suffix=".cookies.txt")
+    os.close(fd)
+    rows = ["# Netscape HTTP Cookie File"]
+    for part in cookie_header.split(";"):
+        if "=" not in part:
+            continue
+        name, value = part.split("=", 1)
+        name, value = name.strip(), value.strip()
+        if name and "\t" not in name and "\n" not in name:
+            rows.append(f".{root}\tTRUE\t/\tTRUE\t0\t{name}\t{value}")
+    try:
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("\n".join(rows) + "\n")
+        os.chmod(path, 0o600)
+        return path if len(rows) > 1 else ""
+    except Exception:
+        return ""
+
+
+def apply_mobile_ytdlp_cookie(opts: dict, url: str) -> None:
+    """手机端手填 Cookie 通过域限定文件交给 yt-dlp，不放进全局请求头。"""
+    if opts.get("cookiesfrombrowser") or opts.get("cookiefile"):
+        return
     cookie = os.environ.get("MG_COOKIE_HEADER", "").strip()
-    if cookie:
-        headers = dict(opts.get("http_headers") or {})
-        headers["Cookie"] = cookie
-        opts["http_headers"] = headers
+    origin = os.environ.get("MG_COOKIE_ORIGIN_HOST", "").strip().lower()
+    if cookie and origin:
+        path = write_netscape_header_file(cookie, origin)
+        if path:
+            opts["cookiefile"] = path
 
 
 class _YtdlpLogger:
@@ -854,11 +1023,17 @@ class _YtdlpLogger:
             self.log("  " + friendly_ytdlp_error(text))
 
 
-def write_netscape_cookies(session, path: str) -> bool:
-    """把会话里的 cookie 写成 yt-dlp 能读的 Netscape 格式。"""
+def write_netscape_cookies(session, path: str, target_host: str = "") -> bool:
+    """把目标站点会话 Cookie 写成 Netscape 格式。"""
+    target_host = (target_host or "").lower().split(":", 1)[0]
     rows = []
     for cookie in session.cookies:
         domain = cookie.domain or ""
+        bare = domain.lower().lstrip(".")
+        if target_host and not (
+                bare == target_host or bare.endswith("." + target_host)
+                or target_host.endswith("." + bare)):
+            continue
         if not domain.startswith(".") and "." in domain:
             domain = "." + domain
         rows.append("\t".join([
@@ -876,24 +1051,30 @@ def write_netscape_cookies(session, path: str) -> bool:
         with open(path, "w", encoding="utf-8") as handle:
             handle.write("# Netscape HTTP Cookie File\n")
             handle.write("\n".join(rows) + "\n")
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
         return True
     except Exception:
         return False
 
 
 def prepare_ytdlp_cookies(session, url: str, browser):
-    """抖音等站点要求"新鲜 cookie"，这里先访问一次首页拿到再交给解析引擎。"""
+    """抖音等站点要求新鲜 Cookie：生成随机临时文件，用后删除。"""
     if browser:
         return None                     # 已经要用浏览器登录信息了
-    host = up.urlparse(url).netloc.lower()
+    host = (up.urlparse(url).hostname or "").lower()
     if "douyin" not in host:
         return None
     try:
-        session.get("https://www.douyin.com/", timeout=15)
+        response = safe_request(session, "GET", "https://www.douyin.com/", timeout=15)
+        response.close()
     except Exception:
         return None
-    path = os.path.join(tempfile.gettempdir(), "mg_cookies.txt")
-    return path if write_netscape_cookies(session, path) else None
+    fd, path = tempfile.mkstemp(prefix="mgdl_", suffix=".cookies.txt")
+    os.close(fd)
+    return path if write_netscape_cookies(session, path, host) else None
 
 
 def friendly_ytdlp_error(exc) -> str:
@@ -956,6 +1137,11 @@ def ytdlp_entry_items(entry: dict, fallback_url: str, browser=None) -> list:
 
 def ytdlp_list(session, url: str, log, cancel, browser=None, limit: int = 40) -> list:
     """用通用解析引擎列出可下载的内容。"""
+    try:
+        _validate_remote_url(url)
+    except UnsafeURL as exc:
+        log(f"  地址被安全策略拒绝：{exc}")
+        return []
     yt_dlp = ytdlp_module()
     if yt_dlp is None:
         log("  通用解析引擎不可用")
@@ -963,7 +1149,7 @@ def ytdlp_list(session, url: str, log, cancel, browser=None, limit: int = 40) ->
     ensure_ffmpeg_on_path(find_ffmpeg())
     opts = {
         "quiet": True, "no_warnings": True, "noprogress": True,
-        "nocheckcertificate": True, "skip_download": True,
+        "skip_download": True, "max_filesize": MAX_DOWNLOAD_BYTES,
         "extract_flat": "in_playlist", "ignoreerrors": True,
         "socket_timeout": 30, "retries": 2, "extractor_retries": 1,
         "noplaylist": False, "playlistend": limit + 1,
@@ -971,13 +1157,15 @@ def ytdlp_list(session, url: str, log, cancel, browser=None, limit: int = 40) ->
         "cachedir": os.path.join(tempfile.gettempdir(), "网址媒体下载器缓存"),
         "geo_bypass": True,
     }
-    apply_mobile_ytdlp_cookie(opts)
     if browser:
         opts["cookiesfrombrowser"] = (browser,)
     else:
-        cookie_file = prepare_ytdlp_cookies(session, url, browser)
-        if cookie_file:
-            opts["cookiefile"] = cookie_file
+        apply_mobile_ytdlp_cookie(opts, url)
+        if not opts.get("cookiefile"):
+            cookie_file = prepare_ytdlp_cookies(session, url, browser)
+            if cookie_file:
+                opts["cookiefile"] = cookie_file
+    cookie_file = opts.get("cookiefile")
     log("  正在用通用解析引擎识别这个网站…")
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
@@ -985,6 +1173,12 @@ def ytdlp_list(session, url: str, log, cancel, browser=None, limit: int = 40) ->
     except Exception as exc:
         log(f"  通用解析没成功：{friendly_ytdlp_error(exc)}")
         return []
+    finally:
+        if cookie_file:
+            try:
+                os.remove(cookie_file)
+            except OSError:
+                pass
     if cancel.is_set() or not info:
         log("  通用解析没有拿到内容，可参考上面的提示")
         return []
@@ -1009,7 +1203,8 @@ def unique_stem(folder: str, stem: str) -> str:
     candidate = stem
     index = 1
     while any(os.path.exists(os.path.join(folder, f"{candidate}{ext}"))
-              for ext in (".mp4", ".mp3", ".jpg", ".mp4.part")):
+              for ext in (".mp4", ".mp3", ".jpg", ".mkv", ".m4a", ".webm",
+                          ".part", ".mp4.part")):
         candidate = f"{stem}({index})"
         index += 1
     return candidate
@@ -1028,11 +1223,14 @@ def ensure_ffmpeg_on_path(ffmpeg) -> None:
 def ytdlp_download(item: MediaItem, folder: str, ffmpeg, cancel, log, progress,
                    browser=None) -> str:
     """用通用解析引擎下载，并交给内置 ffmpeg 转成 mp4 / mp3。"""
+    _validate_remote_url(item.url)
     yt_dlp = ytdlp_module()
     if yt_dlp is None:
         raise RuntimeError("通用解析引擎不可用")
     ensure_ffmpeg_on_path(ffmpeg)
     stem = unique_stem(folder, safe_stem(item.name, "媒体"))
+    before_files = set(os.listdir(folder))
+    preserve = preserve_original_enabled()
     target_ext = ".mp3" if item.kind == "audio" else ".mp4"
 
     def hook(status):
@@ -1047,7 +1245,7 @@ def ytdlp_download(item: MediaItem, folder: str, ffmpeg, cancel, log, progress,
 
     opts = {
         "quiet": True, "no_warnings": True, "noprogress": True,
-        "nocheckcertificate": True, "ignoreerrors": False,
+        "ignoreerrors": False, "max_filesize": MAX_DOWNLOAD_BYTES,
         "socket_timeout": 30, "retries": 3, "extractor_retries": 2,
         "noplaylist": True, "overwrites": True, "continuedl": True,
         "outtmpl": os.path.join(folder, stem + ".%(ext)s"),
@@ -1056,23 +1254,28 @@ def ytdlp_download(item: MediaItem, folder: str, ffmpeg, cancel, log, progress,
         "postprocessor_hooks": [hook],
         "cachedir": os.path.join(tempfile.gettempdir(), "网址媒体下载器缓存"),
     }
-    apply_mobile_ytdlp_cookie(opts)
     if ffmpeg:
         opts["ffmpeg_location"] = ffmpeg
     if browser:
         opts["cookiesfrombrowser"] = (browser,)
-    if item.kind == "video":
-        opts.update({
-            "format": "bv*+ba/b",
-            "merge_output_format": "mp4",
-            "postprocessors": [{"key": "FFmpegVideoRemuxer", "preferedformat": "mp4"}],
-        })
     else:
-        opts.update({
-            "format": "bestaudio/best",
-            "postprocessors": [{"key": "FFmpegExtractAudio",
-                                "preferredcodec": "mp3", "preferredquality": "192"}],
-        })
+        apply_mobile_ytdlp_cookie(opts, item.url)
+    cookie_file = opts.get("cookiefile")
+    if item.kind == "video":
+        opts["format"] = "bv*+ba/b"
+        if preserve:
+            opts["merge_output_format"] = "mkv"
+        else:
+            opts.update({
+                "merge_output_format": "mp4",
+                "postprocessors": [{"key": "FFmpegVideoRemuxer", "preferedformat": "mp4"}],
+            })
+    else:
+        opts["format"] = "bestaudio/best"
+        if not preserve:
+            opts["postprocessors"] = [{"key": "FFmpegExtractAudio",
+                                       "preferredcodec": "mp3",
+                                       "preferredquality": "192"}]
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
             ydl.download([item.url])
@@ -1082,22 +1285,29 @@ def ytdlp_download(item: MediaItem, folder: str, ffmpeg, cancel, log, progress,
         if cancel.is_set():
             raise Cancelled()
         raise RuntimeError(friendly_ytdlp_error(exc))
+    finally:
+        if cookie_file:
+            try:
+                os.remove(cookie_file)
+            except OSError:
+                pass
 
     for candidate in (stem + target_ext, stem + ".mp4", stem + ".mp3",
                       stem + ".mkv", stem + ".m4a", stem + ".webm", stem + ".mp4.mp4"):
         path = os.path.join(folder, candidate)
-        if os.path.exists(path) and os.path.getsize(path) > 1024:
+        if (os.path.basename(path) not in before_files and os.path.exists(path)
+                and not path.endswith(".part") and os.path.getsize(path) > 1024):
             return path
-    newest, newest_time = "", 0
+    created = []
     for name in os.listdir(folder):
-        if name.startswith(stem):
-            path = os.path.join(folder, name)
-            stamp = os.path.getmtime(path)
-            if stamp > newest_time:
-                newest, newest_time = path, stamp
-    if newest:
-        return newest
-    raise RuntimeError("下载完成但没找到生成的文件")
+        path = os.path.join(folder, name)
+        if (name not in before_files and name.startswith(stem)
+                and not name.endswith(".part") and os.path.isfile(path)
+                and os.path.getsize(path) > 1024):
+            created.append(path)
+    if created:
+        return max(created, key=os.path.getmtime)
+    raise RuntimeError("下载完成但没找到本次生成的文件")
 
 
 def scan_page(session, page_url: str, scan_css: bool, log, cancel, original_url=None,
@@ -1108,14 +1318,17 @@ def scan_page(session, page_url: str, scan_css: bool, log, cancel, original_url=
     log(f"正在打开网页：{short_url(page_url)}")
     page = ""
     base = page_url
+    resp = None
     try:
         resp = safe_request(session, "GET", page_url,
-                            headers={"Accept": "text/html,application/xhtml+xml,*/*;q=0.8"})
+                            headers={"Accept": "text/html,application/xhtml+xml,*/*;q=0.8"},
+                            stream=True)
         base = resp.url or page_url
         resp.raise_for_status()
         if not resp.encoding or resp.encoding.lower() in ("iso-8859-1", "ascii"):
             resp.encoding = resp.apparent_encoding or resp.encoding
-        page = resp.text
+        raw_page = read_response_bytes(resp, MAX_PAGE_BYTES)
+        page = raw_page.decode(resp.encoding or "utf-8", errors="replace")
     except Exception as exc:
         # 短链跳转后的站点可能拒绝普通网页请求（例如 B 站 412）。
         # 此时仍保留跳转后的地址，继续走站点专用接口 / 通用解析引擎。
@@ -1125,6 +1338,9 @@ def scan_page(session, page_url: str, scan_css: bool, log, cancel, original_url=
             base = final_url
         detail = str(exc).replace("\n", " ")[:90]
         log(f"  网页直接打开没成功（{type(exc).__name__}: {detail}），继续尝试专用解析和通用引擎…")
+    finally:
+        if resp is not None:
+            resp.close()
     if cancel.is_set():
         raise Cancelled()
 
@@ -1137,6 +1353,8 @@ def scan_page(session, page_url: str, scan_css: bool, log, cancel, original_url=
     page_norm = normalize_url(base, base)
 
     def add(raw, hint=None, note="", need_ext=False):
+        if len(found) >= MAX_MEDIA_ITEMS:
+            return
         raw_text = str(raw or "").strip()
         url = normalize_url(raw_text, base)
         if not url or url == page_norm:
@@ -1253,9 +1471,17 @@ def scan_page(session, page_url: str, scan_css: bool, log, cancel, original_url=
                 break
             try:
                 log(f"  顺便扫描样式表：{short_url(url, 60)}")
-                css_resp = safe_request(session, "GET", url, timeout=(8, 25))
-                if css_resp.status_code == 200 and len(css_resp.content) < 3000000:
-                    for raw in CSS_URL_RE.findall(css_resp.text):
+                css_resp = safe_request(session, "GET", url, timeout=(8, 25), stream=True)
+                try:
+                    if css_resp.status_code == 200:
+                        raw_css = read_response_bytes(css_resp, MAX_CSS_BYTES)
+                        css_text = raw_css.decode(css_resp.encoding or "utf-8", errors="replace")
+                    else:
+                        css_text = ""
+                finally:
+                    css_resp.close()
+                if css_text:
+                    for raw in CSS_URL_RE.findall(css_text):
                         add(raw[1] if isinstance(raw, tuple) else raw, "image", "样式表图片")
             except Exception as exc:
                 log(f"  样式表跳过（{type(exc).__name__}）")
@@ -1263,6 +1489,8 @@ def scan_page(session, page_url: str, scan_css: bool, log, cancel, original_url=
     items = list(found.values())
     for item in items:
         item.page = base
+    if cancel.is_set():
+        raise Cancelled()
     known = {item.url for item in items}
     for extra in extra_site_items(session, original_url or page_url, base, log, cancel,
                                   browser=browser, existing=items):
@@ -1278,24 +1506,30 @@ def probe_size(session, item: MediaItem, cancel):
     headers = request_headers(item)
     try:
         resp = safe_request(session, "HEAD", item.url, headers=headers, timeout=(8, 15))
-        if resp.status_code < 400:
-            length = int(resp.headers.get("Content-Length") or 0)
-            ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-            if length or ctype:
-                return length, ctype
+        try:
+            if resp.status_code < 400:
+                length = int(resp.headers.get("Content-Length") or 0)
+                ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                if length or ctype:
+                    return length, ctype
+        finally:
+            resp.close()
     except Exception:
         pass
     if cancel.is_set():
         return 0, ""
     try:
-        resp = safe_request(session, "GET", item.url,
+        resp = safe_request(session, "GET", item.url, stream=True,
                             headers=dict(headers, Range="bytes=0-0"), timeout=(8, 15))
-        ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-        rng = resp.headers.get("Content-Range") or ""
-        if "/" in rng:
-            tail = rng.rsplit("/", 1)[-1]
-            return (int(tail) if tail.isdigit() else 0), ctype
-        return int(resp.headers.get("Content-Length") or 0), ctype
+        try:
+            ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            rng = resp.headers.get("Content-Range") or ""
+            if "/" in rng:
+                tail = rng.rsplit("/", 1)[-1]
+                return (int(tail) if tail.isdigit() else 0), ctype
+            return int(resp.headers.get("Content-Length") or 0), ctype
+        finally:
+            resp.close()
     except Exception:
         return 0, ""
 
@@ -1303,10 +1537,20 @@ def probe_size(session, item: MediaItem, cancel):
 # --------------------------------------------------------------------------- #
 # 下载与格式转换
 # --------------------------------------------------------------------------- #
+_WINDOWS_RESERVED = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+
+
 def safe_stem(name: str, fallback: str) -> str:
     stem = os.path.splitext(name or "")[0]
     stem = INVALID_NAME_RE.sub("_", stem).strip(" ._")
-    return (stem or fallback)[:100]
+    stem = (stem or fallback)[:100]
+    if stem.upper() in _WINDOWS_RESERVED:
+        stem = "_" + stem
+    return stem
 
 
 def unique_path(folder: str, stem: str, ext: str) -> str:
@@ -1403,19 +1647,25 @@ def request_headers(item: MediaItem) -> dict:
 def download_file(session, item: MediaItem, dst: str, cancel, progress) -> None:
     headers = request_headers(item)
     resp = safe_request(session, "GET", item.url, stream=True, headers=headers, timeout=(15, 90))
-    resp.raise_for_status()
-    total = int(resp.headers.get("Content-Length") or 0)
-    item.ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
     got = 0
-    with open(dst, "wb") as handle:
-        for chunk in resp.iter_content(262144):
-            if cancel.is_set():
-                raise Cancelled()
-            if chunk:
-                handle.write(chunk)
-                got += len(chunk)
-                progress(got, total)
-    resp.close()
+    try:
+        resp.raise_for_status()
+        total = int(resp.headers.get("Content-Length") or 0)
+        if total > MAX_DOWNLOAD_BYTES:
+            raise RuntimeError(f"文件超过大小上限（{human_size(MAX_DOWNLOAD_BYTES)}）")
+        item.ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        with open(dst, "wb") as handle:
+            for chunk in resp.iter_content(262144):
+                if cancel.is_set():
+                    raise Cancelled()
+                if chunk:
+                    got += len(chunk)
+                    if got > MAX_DOWNLOAD_BYTES:
+                        raise RuntimeError(f"文件超过大小上限（{human_size(MAX_DOWNLOAD_BYTES)}）")
+                    handle.write(chunk)
+                    progress(got, total)
+    finally:
+        resp.close()
     if got == 0:
         raise RuntimeError("服务器返回了空文件")
     if item.ctype.startswith(("text/", "application/json", "application/xml")):
@@ -1474,8 +1724,75 @@ def save_original(src: str, folder: str, item: MediaItem, ext: str) -> str:
     return out
 
 
+def preserve_original_enabled() -> bool:
+    return os.environ.get("MG_PRESERVE_ORIGINAL") == "1"
+
+
+_IMAGE_FORMAT_EXT = {
+    "JPEG": ".jpg", "PNG": ".png", "GIF": ".gif", "WEBP": ".webp",
+    "BMP": ".bmp", "TIFF": ".tiff", "AVIF": ".avif", "ICO": ".ico",
+}
+_TYPE_EXT = {
+    "image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif",
+    "image/webp": ".webp", "image/bmp": ".bmp", "image/avif": ".avif",
+    "audio/mpeg": ".mp3", "audio/mp4": ".m4a", "audio/aac": ".aac",
+    "audio/flac": ".flac", "audio/wav": ".wav", "audio/x-wav": ".wav",
+    "audio/ogg": ".ogg", "audio/opus": ".opus", "audio/webm": ".weba",
+    "video/mp4": ".mp4", "video/webm": ".webm", "video/x-matroska": ".mkv",
+    "video/quicktime": ".mov", "video/x-flv": ".flv", "video/x-msvideo": ".avi",
+    "application/vnd.apple.mpegurl": ".m3u8",
+}
+
+
+def original_extension(path: str, item: MediaItem, kind: str) -> str:
+    """按真实内容推断原格式扩展名，避免只改后缀。"""
+    if kind == "image":
+        try:
+            from PIL import Image
+            Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+            with Image.open(path) as image:
+                ext = _IMAGE_FORMAT_EXT.get((image.format or "").upper())
+                if ext:
+                    return ext
+        except Exception:
+            pass
+    else:
+        try:
+            with open(path, "rb") as handle:
+                head = handle.read(4096)
+            if kind == "audio":
+                if head.startswith(b"fLaC"):
+                    return ".flac"
+                if head[:4] == b"RIFF" and head[8:12] == b"WAVE":
+                    return ".wav"
+                if head[:4] == b"FORM":
+                    return ".aiff"
+                if head.startswith(b"ID3") or head[:2] in (b"\xff\xfb", b"\xff\xf3"):
+                    return ".mp3"
+                if head[4:8] == b"ftyp":
+                    return ".m4a"
+                if head[:4] == b"OggS":
+                    return ".ogg"
+            else:
+                for magic, ext in ((b"FLV\x01", ".flv"), (b"\x1a\x45\xdf\xa3", ".mkv")):
+                    if head.startswith(magic):
+                        return ".webm" if b"webm" in head[:64].lower() else ext
+                if head[4:8] == b"ftyp":
+                    return ".mov" if head[8:12] == b"qt  " else ".mp4"
+                if head[:4] == b"RIFF" and head[8:12] == b"AVI ":
+                    return ".avi"
+        except Exception:
+            pass
+    ext = url_ext(item.url)
+    if ext and ext in (IMAGE_EXT if kind == "image" else AUDIO_EXT if kind == "audio" else VIDEO_EXT):
+        return "." + ext
+    return _TYPE_EXT.get((item.ctype or "").lower(),
+                         ".jpg" if kind == "image" else ".mp3" if kind == "audio" else ".mp4")
+
+
 def convert_image(src: str, folder: str, item: MediaItem, log, ffmpeg=None, cancel=None) -> str:
     from PIL import Image, ImageOps
+    Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
     stem = safe_stem(item.name, "图片")
     try:
         image = Image.open(src)
@@ -1497,9 +1814,24 @@ def convert_image(src: str, folder: str, item: MediaItem, log, ffmpeg=None, canc
 
     fmt = (image.format or "").upper()
     if fmt == "JPEG":
+        image.close()
         out = unique_path(folder, stem, ".jpg")
         shutil.move(src, out)
         return out
+
+    is_animated = bool(getattr(image, "is_animated", False))
+    has_alpha = image.mode in ("RGBA", "LA", "PA") or \
+        (image.mode == "P" and "transparency" in image.info)
+    if is_animated:
+        ext = _IMAGE_FORMAT_EXT.get(fmt, "." + (url_ext(item.url) or "gif"))
+        log(f"  （保留动图原格式 {ext}，避免只留下第一帧）")
+        image.close()
+        return save_original(src, folder, item, ext)
+    if has_alpha and fmt in ("PNG", "WEBP", "AVIF", "TIFF"):
+        ext = _IMAGE_FORMAT_EXT.get(fmt, ".png")
+        log(f"  （透明图片保留原格式 {ext}，避免丢失透明背景）")
+        image.close()
+        return save_original(src, folder, item, ext)
 
     try:
         image.seek(0)
@@ -1510,8 +1842,6 @@ def convert_image(src: str, folder: str, item: MediaItem, log, ffmpeg=None, canc
     except Exception:
         pass
 
-    has_alpha = image.mode in ("RGBA", "LA", "PA") or \
-        (image.mode == "P" and "transparency" in image.info)
     if has_alpha:
         image = image.convert("RGBA")
         background = Image.new("RGB", image.size, (255, 255, 255))
@@ -1522,6 +1852,7 @@ def convert_image(src: str, folder: str, item: MediaItem, log, ffmpeg=None, canc
 
     out = unique_path(folder, stem, ".jpg")
     image.save(out, "JPEG", quality=92, optimize=True, progressive=True)
+    image.close()
     return out
 
 
@@ -1529,12 +1860,23 @@ def convert_audio(src: str, folder: str, item: MediaItem, ffmpeg, cancel, log) -
     stem = safe_stem(item.name, "音频")
     ext = url_ext(item.url)
     with open(src, "rb") as handle:
-        head = handle.read(4)
+        head = handle.read(4096)
     already_mp3 = head.startswith(b"ID3") or head[:2] in (b"\xff\xfb", b"\xff\xf3", b"\xff\xf2", b"\xff\xfa")
     if already_mp3:
         out = unique_path(folder, stem, ".mp3")
         shutil.move(src, out)
         return out
+    lossless = (
+        head.startswith(b"fLaC")
+        or (head[:4] == b"RIFF" and head[8:12] == b"WAVE")
+        or head[:4] == b"FORM"
+        or ext in ("flac", "wav", "aiff", "aif", "ape")
+        or b"alac" in head.lower()
+    )
+    if lossless:
+        original_ext = original_extension(src, item, "audio")
+        log(f"  （无损音频保留原格式 {original_ext}，避免转成 MP3 造成音质损失）")
+        return save_original(src, folder, item, original_ext)
     if not ffmpeg:
         log("  （缺少转换引擎，按原格式保存）")
         return save_original(src, folder, item, "." + (ext or "audio"))
@@ -1608,12 +1950,16 @@ def convert_stream(url: str, folder: str, item: MediaItem, ffmpeg, cancel, log) 
     """m3u8 / mpd 这类流媒体：让 ffmpeg 边下边转成 mp4。"""
     if not ffmpeg:
         raise RuntimeError("这是流媒体地址，需要转换引擎才能下载")
+    _validate_remote_url(url)
+    referer = str(item.page or url)
+    if "\r" in referer or "\n" in referer:
+        raise UnsafeURL("Referer 含有非法换行符")
     stem = safe_stem(item.name, "视频")
     caps = ffmpeg_caps(ffmpeg)
     common = [
-        "-headers", f"Referer: {item.page or url}\r\nUser-Agent: {UA}\r\n",
+        "-headers", f"Referer: {referer}\r\nUser-Agent: {UA}\r\n",
         "-user_agent", UA,
-        "-protocol_whitelist", "file,http,https,tcp,tls,crypto",
+        "-protocol_whitelist", "http,https,tcp,tls,crypto",
         "-i", url,
     ]
     log("  正在下载流媒体（可能需要几分钟，取决于视频长度）…")
@@ -1674,6 +2020,10 @@ def process_item(item: MediaItem, session, folder: str, ffmpeg, cancel, log, pro
                 kind = probed
                 log(f"  （实际内容是{'视频' if probed == 'video' else '音频'}，按内容转换）")
         item.kind = kind
+        if preserve_original_enabled():
+            ext = original_extension(raw, item, kind)
+            log(f"  （已启用保留原格式：{ext}）")
+            return save_original(raw, folder, item, ext)
         if kind == "image":
             return convert_image(raw, folder, item, log, ffmpeg, cancel)
         if kind == "audio":
@@ -1688,9 +2038,17 @@ def process_item(item: MediaItem, session, folder: str, ffmpeg, cancel, log, pro
 # --------------------------------------------------------------------------- #
 def ffmpeg_input_args(src: str, headers=None) -> list:
     """构造 ffmpeg 的输入参数（远程地址需要带 Referer 等请求头）。"""
+    if str(src).lower().startswith(("http://", "https://")):
+        _validate_remote_url(src)
     args = []
     if headers:
-        header_text = "".join(f"{key}: {value}\r\n" for key, value in headers.items())
+        clean_lines = []
+        for key, value in headers.items():
+            key, value = str(key), str(value)
+            if any(ch in key + value for ch in ("\r", "\n")):
+                raise ValueError("请求头不能包含换行符")
+            clean_lines.append(f"{key}: {value}")
+        header_text = "\r\n".join(clean_lines) + "\r\n"
         args += ["-headers", header_text, "-user_agent", UA]
     return args + ["-i", src]
 
@@ -1823,17 +2181,20 @@ def grab_waveform(ffmpeg: str, src: str, headers=None, seconds: int = 20,
 def fetch_image_thumb(session, item: MediaItem, size=(360, 270), limit: int = 25 * 1024 * 1024):
     """下载图片并生成缩略图。"""
     from PIL import Image
+    Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
     resp = safe_request(session, "GET", item.url, headers=request_headers(item),
                         stream=True, timeout=(10, 40))
-    resp.raise_for_status()
-    buffer = io.BytesIO()
-    got = 0
-    for chunk in resp.iter_content(65536):
-        buffer.write(chunk)
-        got += len(chunk)
-        if got > limit:
-            break
-    resp.close()
+    try:
+        resp.raise_for_status()
+        buffer = io.BytesIO()
+        got = 0
+        for chunk in resp.iter_content(65536):
+            buffer.write(chunk)
+            got += len(chunk)
+            if got > limit:
+                raise RuntimeError("图片超过预览大小上限")
+    finally:
+        resp.close()
     image = Image.open(buffer)
     image.load()
     note = f"尺寸：{image.width}×{image.height}　格式：{image.format or '未知'}"
@@ -1848,17 +2209,20 @@ def fetch_image_thumb(session, item: MediaItem, size=(360, 270), limit: int = 25
 def fetch_image_thumb_url(session, url: str, referer: str = "", size=(360, 270)):
     """按地址取一张图片（用于封面预览）。"""
     from PIL import Image
+    Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
     headers = {"Referer": referer, "User-Agent": UA} if referer else {"User-Agent": UA}
     resp = safe_request(session, "GET", url, headers=headers, stream=True, timeout=(10, 30))
-    resp.raise_for_status()
-    buffer = io.BytesIO()
-    got = 0
-    for chunk in resp.iter_content(65536):
-        buffer.write(chunk)
-        got += len(chunk)
-        if got > 15 * 1024 * 1024:
-            break
-    resp.close()
+    try:
+        resp.raise_for_status()
+        buffer = io.BytesIO()
+        got = 0
+        for chunk in resp.iter_content(65536):
+            buffer.write(chunk)
+            got += len(chunk)
+            if got > 15 * 1024 * 1024:
+                raise RuntimeError("封面超过大小上限")
+    finally:
+        resp.close()
     image = Image.open(buffer)
     image.load()
     note = f"封面：{image.width}×{image.height}"
@@ -1961,6 +2325,7 @@ def build_preview(item: MediaItem, session, ffmpeg, cancel):
 def ytdlp_preview_clip(item: MediaItem, folder: str, stem: str, ffmpeg, cancel, log,
                        seconds: int = 30) -> str:
     """通用解析引擎的试看 / 试听：视频只截前 30 秒，音频取完整文件。"""
+    _validate_remote_url(item.url)
     yt_dlp = ytdlp_module()
     if yt_dlp is None:
         raise RuntimeError("通用解析引擎不可用")
@@ -1969,17 +2334,19 @@ def ytdlp_preview_clip(item: MediaItem, folder: str, stem: str, ffmpeg, cancel, 
     log(f"  正在准备试看（视频只取前 {seconds} 秒）…")
     opts = {
         "quiet": True, "no_warnings": True, "noprogress": True,
-        "nocheckcertificate": True, "noplaylist": True, "overwrites": True,
+        "noplaylist": True, "overwrites": True,
         "socket_timeout": 30, "retries": 2,
         "outtmpl": os.path.join(folder, name + ".%(ext)s"),
         "logger": _YtdlpLogger(log),
         "cachedir": os.path.join(tempfile.gettempdir(), "网址媒体下载器缓存"),
     }
-    apply_mobile_ytdlp_cookie(opts)
     if ffmpeg:
         opts["ffmpeg_location"] = ffmpeg
     if item.browser:
         opts["cookiesfrombrowser"] = (item.browser,)
+    else:
+        apply_mobile_ytdlp_cookie(opts, item.url)
+    cookie_file = opts.get("cookiefile")
     if item.kind == "video":
         opts.update({"format": "bv*+ba/b", "merge_output_format": "mp4",
                      "postprocessors": [{"key": "FFmpegVideoRemuxer",
@@ -1997,10 +2364,18 @@ def ytdlp_preview_clip(item: MediaItem, folder: str, stem: str, ffmpeg, cancel, 
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
             ydl.download([item.url])
+    except Cancelled:
+        raise
     except Exception as exc:
         if cancel.is_set():
             raise Cancelled()
         raise RuntimeError(friendly_ytdlp_error(exc))
+    finally:
+        if cookie_file:
+            try:
+                os.remove(cookie_file)
+            except OSError:
+                pass
     for candidate in (name + ".mp4", name + ".mp3", name + ".mkv",
                       name + ".webm", name + ".m4a"):
         path = os.path.join(folder, candidate)
@@ -2020,16 +2395,37 @@ def make_preview_clip(item: MediaItem, session, ffmpeg, cancel, log, seconds: in
         return ytdlp_preview_clip(item, folder, stem, ffmpeg, cancel, log, seconds)
 
     if item.kind in ("image", "audio"):
-        ext = ".jpg" if item.kind == "image" else ".mp3"
-        dst = os.path.join(folder, stem + ext)
         log(f"  正在准备试{'看' if item.kind == 'image' else '听'}…")
         resp = safe_request(session, "GET", item.url, headers=headers, stream=True, timeout=(10, 60))
-        resp.raise_for_status()
-        with open(dst, "wb") as handle:
-            for chunk in resp.iter_content(262144):
-                if cancel.is_set():
-                    raise Cancelled()
-                handle.write(chunk)
+        try:
+            resp.raise_for_status()
+            if int(resp.headers.get("Content-Length") or 0) > MAX_DOWNLOAD_BYTES:
+                raise RuntimeError("预览文件过大")
+            ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            source_ext = url_ext(item.url)
+            if item.kind == "image":
+                ext = {
+                    "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp",
+                    "image/gif": ".gif", "image/bmp": ".bmp", "image/avif": ".avif",
+                }.get(ctype) or ("." + source_ext if source_ext in IMAGE_EXT else ".jpg")
+            else:
+                ext = {
+                    "audio/mpeg": ".mp3", "audio/mp4": ".m4a", "audio/aac": ".aac",
+                    "audio/ogg": ".ogg", "audio/flac": ".flac", "audio/wav": ".wav",
+                    "audio/x-wav": ".wav", "audio/webm": ".weba",
+                }.get(ctype) or ("." + source_ext if source_ext in AUDIO_EXT else ".mp3")
+            dst = os.path.join(folder, stem + ext)
+            got = 0
+            with open(dst, "wb") as handle:
+                for chunk in resp.iter_content(262144):
+                    if cancel.is_set():
+                        raise Cancelled()
+                    got += len(chunk)
+                    if got > MAX_DOWNLOAD_BYTES:
+                        raise RuntimeError("预览文件过大")
+                    handle.write(chunk)
+        finally:
+            resp.close()
         return dst
 
     if not ffmpeg:
@@ -2158,6 +2554,7 @@ def run_gui(auto_close: float = 0) -> None:
     url_var = tk.StringVar()
     css_var = tk.BooleanVar(value=True)
     size_var = tk.BooleanVar(value=True)
+    preserve_var = tk.BooleanVar(value=False)
     browser_var = tk.BooleanVar(value=False)
     browser_name = tk.StringVar(value="edge")
     filter_var = tk.StringVar(value="all")
@@ -2220,7 +2617,8 @@ def run_gui(auto_close: float = 0) -> None:
     opts.pack(fill="x")
     ttk.Checkbutton(opts, text="同时扫描样式表里的图片", variable=css_var).pack(side="left")
     ttk.Checkbutton(opts, text="显示文件大小", variable=size_var).pack(side="left", padx=(14, 0))
-    ttk.Checkbutton(opts, text="使用浏览器登录信息（需登录的站点）", variable=browser_var,
+    ttk.Checkbutton(opts, text="保留原格式（不转换）", variable=preserve_var).pack(side="left", padx=(14, 0))
+    ttk.Checkbutton(opts, text="使用浏览器登录信息", variable=browser_var,
                     command=on_browser_toggle).pack(side="left", padx=(14, 0))
     ttk.Combobox(opts, textvariable=browser_name, width=8, state="readonly",
                  values=["edge", "chrome", "firefox"]).pack(side="left", padx=(4, 0))
@@ -2597,23 +2995,26 @@ def run_gui(auto_close: float = 0) -> None:
 
     def probe_worker(items):
         def work():
-            session = make_session()
-            try:
-                from concurrent.futures import ThreadPoolExecutor, as_completed
-                with ThreadPoolExecutor(max_workers=8) as pool:
-                    futures = {pool.submit(probe_size, session, item, cancel_flag): item
-                               for item in items}
-                    done = 0
-                    for future in as_completed(futures):
-                        item = futures[future]
-                        try:
-                            size, ctype = future.result()
-                        except Exception:
-                            size, ctype = 0, ""
-                        done += 1
-                        post("size", (item, size, ctype, done, len(items)))
-            finally:
-                session.close()
+            from concurrent.futures import ThreadPoolExecutor, as_completed
+
+            def probe_one(item):
+                local_session = make_session()
+                try:
+                    return probe_size(local_session, item, cancel_flag)
+                finally:
+                    local_session.close()
+
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                futures = {pool.submit(probe_one, item): item for item in items}
+                done = 0
+                for future in as_completed(futures):
+                    item = futures[future]
+                    try:
+                        size, ctype = future.result()
+                    except Exception:
+                        size, ctype = 0, ""
+                    done += 1
+                    post("size", (item, size, ctype, done, len(items)))
         threading.Thread(target=work, daemon=True).start()
 
     def apply_size(payload):
@@ -2651,6 +3052,7 @@ def run_gui(auto_close: float = 0) -> None:
             messagebox.showerror(APP_NAME, f"保存位置不可用：{exc}")
             return
         cancel_flag.clear()
+        os.environ["MG_PRESERVE_ORIGINAL"] = "1" if preserve_var.get() else "0"
         set_busy(True)
         progress.configure(mode="determinate", maximum=len(targets), value=0)
         write_log(f"===== 开始下载 {len(targets)} 个文件，保存到：{folder} =====")
@@ -2661,11 +3063,11 @@ def run_gui(auto_close: float = 0) -> None:
         ffmpeg = find_ffmpeg()
         if ffmpeg:
             caps = ffmpeg_caps(ffmpeg)
-            write_log("转换引擎已就绪"
-                      f"（视频编码 {os.path.basename(ffmpeg)}："
-                      f"{'H.264' if caps.get('x264') else 'MPEG-4'}）。")
+            log("转换引擎已就绪"
+                f"（视频编码 {os.path.basename(ffmpeg)}："
+                f"{'H.264' if caps.get('x264') else 'MPEG-4'}）。")
         else:
-            write_log("警告：没有找到转换引擎，音频 / 视频只能按原格式保存。")
+            log("警告：没有找到转换引擎，音频 / 视频只能按原格式保存。")
         ok = fail = 0
         try:
             total = len(targets)
@@ -2688,14 +3090,14 @@ def run_gui(auto_close: float = 0) -> None:
                                         cancel_flag, log, on_progress)
                     item.status = path
                     ok += 1
-                    write_log(f"✔ 已保存：{os.path.basename(path)}")
+                    log(f"✔ 已保存：{os.path.basename(path)}")
                     post("prog", (index, total, f"[{index}/{total}] 已保存：{os.path.basename(path)}"))
                 except Cancelled:
-                    write_log("已停止。")
+                    log("已停止。")
                     break
                 except Exception as exc:
                     fail += 1
-                    write_log(f"✘ 失败：{item.name} —— {exc}")
+                    log(f"✘ 失败：{item.name} —— {exc}")
                     post("prog", (index, total, f"[{index}/{total}] 失败：{item.name}"))
         finally:
             session.close()
@@ -2770,9 +3172,11 @@ def main() -> None:
         index = sys.argv.index("--uicheck")
         target = sys.argv[index + 1] if len(sys.argv) > index + 1 else \
             os.path.join(tempfile.gettempdir(), "mg_uicheck.txt")
+        ok = False
         try:
             run_gui(auto_close=3)
             result = "界面构建成功：窗口、列表、按钮全部创建正常"
+            ok = True
         except Exception as exc:
             result = f"界面构建失败：{type(exc).__name__}: {exc}"
         try:
@@ -2780,7 +3184,7 @@ def main() -> None:
                 handle.write(result)
         except Exception:
             pass
-        return
+        sys.exit(0 if ok else 1)
     if "--previewtest" in sys.argv:
         index = sys.argv.index("--previewtest")
         sys.exit(preview_selftest(sys.argv[index + 1:]))
@@ -2810,6 +3214,7 @@ def download_test(args) -> int:
 
     folder = tempfile.mkdtemp(prefix="mgdl_")
     session = None
+    success = False
     try:
         session = make_session()
         cancel = threading.Event()
@@ -2824,6 +3229,7 @@ def download_test(args) -> int:
             path = process_item(item, session, folder, find_ffmpeg(), cancel, note,
                                 lambda got, size: None)
             note(f"下载成功：{os.path.basename(path)}（{os.path.getsize(path)} 字节）")
+            success = True
             image, text = build_preview(item, session, find_ffmpeg(), cancel)
             note(f"预览图：{image.size if image is not None else '没有'}")
             note(text)
@@ -2840,7 +3246,7 @@ def download_test(args) -> int:
     except Exception:
         pass
     print(text)
-    return 0
+    return 0 if success else 1
 
 
 def preview_selftest(args) -> int:
@@ -2853,6 +3259,7 @@ def preview_selftest(args) -> int:
     def note(text):
         lines.append(str(text))
 
+    success = False
     try:
         session = make_session()
         cancel = threading.Event()
@@ -2874,6 +3281,7 @@ def preview_selftest(args) -> int:
         shutil.rmtree(folder, ignore_errors=True)
         session.close()
         note("预览自检结果：通过" if done else "预览自检结果：没有可预览的对象")
+        success = bool(done)
     except Exception as exc:
         note(f"预览自检出错：{type(exc).__name__}: {exc}")
     text = "\n".join(lines)
@@ -2883,7 +3291,7 @@ def preview_selftest(args) -> int:
     except Exception:
         pass
     print(text)
-    return 0
+    return 0 if success else 1
 
 
 def selftest(args) -> int:
@@ -2895,6 +3303,7 @@ def selftest(args) -> int:
     def note(text):
         lines.append(str(text))
 
+    success = False
     try:
         note(f"{APP_NAME} v{APP_VER} 自检")
         note(f"运行方式: {'打包 exe' if getattr(sys, '_MEIPASS', None) else '源码'}")
@@ -2916,12 +3325,13 @@ def selftest(args) -> int:
                 path = process_item(target, session, folder, ffmpeg, cancel, note,
                                     lambda got, size: None)
                 note(f"下载并转换成功: {os.path.basename(path)}（{os.path.getsize(path)} 字节）")
+                success = True
             finally:
                 shutil.rmtree(folder, ignore_errors=True)
         else:
-            note("这个页面没有任何图片，跳过下载测试")
+            note("自检失败：这个页面没有任何图片，无法验证下载链路")
         session.close()
-        note("自检结果：通过")
+        note("自检结果：通过" if success else "自检结果：失败")
     except Exception as exc:
         note(f"自检出错：{type(exc).__name__}: {exc}")
 
@@ -2932,7 +3342,7 @@ def selftest(args) -> int:
     except Exception:
         pass
     print(text)
-    return 0
+    return 0 if success else 1
 
 
 if __name__ == "__main__":

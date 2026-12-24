@@ -1,0 +1,81 @@
+plugins {
+    id 'com.android.application'
+    id 'com.chaquo.python'
+}
+
+def keyStorePath = System.getenv("MG_KEYSTORE") ?: "${rootDir}/keystore/mgrabber.jks"
+def hasKeyStore = file(keyStorePath).exists()
+def buildPythonExe = System.getenv("MG_BUILD_PYTHON") ?: "python"
+
+android {
+    namespace 'com.urlgrabber.mobile'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.urlgrabber.mobile'
+        minSdk 24
+        targetSdk 35
+        versionCode 4
+        versionName '3.3'
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+    }
+
+    signingConfigs {
+        release {
+            if (hasKeyStore) {
+                storeFile file(keyStorePath)
+                storePassword System.getenv("MG_STORE_PASSWORD") ?: "mgrabber2026"
+                keyAlias System.getenv("MG_KEY_ALIAS") ?: "mgrabber"
+                keyPassword System.getenv("MG_KEY_PASSWORD") ?: "mgrabber2026"
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (hasKeyStore) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging true
+        }
+    }
+
+    sourceSets {
+        main {
+            python.srcDirs = ['src/main/python']
+        }
+    }
+}
+
+chaquopy {
+    defaultConfig {
+        version = "3.13"
+        buildPython buildPythonExe
+        pip {
+            install "requests"
+            install "beautifulsoup4"
+            install "Pillow"
+            install "yt-dlp"
+            install "brotli"
+            install "mutagen"
+            install "pycryptodomex"
+        }
+    }
+}
+
+dependencies {
+    implementation 'androidx.core:core:1.13.1'
+}

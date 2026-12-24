@@ -1,0 +1,7 @@
+# 源码直接运行所需依赖（建议在虚拟环境中安装）
+requests>=2.32,<3
+beautifulsoup4>=4.12,<5
+lxml>=5.3,<7
+Pillow>=10.4,<13
+yt-dlp>=2025.1,<2027
+imageio-ffmpeg>=0.5,<1

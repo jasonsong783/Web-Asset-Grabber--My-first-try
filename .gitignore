@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+
+# PyInstaller / 构建产物
+build/
+dist/
+*.spec
+
+# Android
+android/.gradle/
+android/.cache/
+android/app/build/
+android/local.properties
+android/keystore/
+android/app/src/main/jniLibs/
+android/app/src/main/assets/androidlibs/
+
+# 本地工具链
+work/
+.cache/
