@@ -1,6 +1,6 @@
 [project]
 name = "web-asset-grabber"
-version = "2.4.0"
+version = "2.5.0"
 description = "Cross-platform web media scanner/downloader for Windows and Android"
 requires-python = ">=3.10"
 license = { text = "MIT" }

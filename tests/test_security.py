@@ -21,10 +21,11 @@ spec.loader.exec_module(mod)
 
 
 class FakeResponse:
-    def __init__(self, status=200, headers=None, body=b""):
+    def __init__(self, status=200, headers=None, body=b"", payload=None):
         self.status_code = status
         self.headers = headers or {}
         self._body = body
+        self._payload = payload
         self.url = ""
         self.encoding = "utf-8"
         self.closed = False
@@ -35,6 +36,11 @@ class FakeResponse:
 
     def iter_content(self, _size):
         yield self._body
+
+    def json(self):
+        if self._payload is None:
+            raise ValueError("response has no JSON payload")
+        return self._payload
 
     def close(self):
         self.closed = True
@@ -86,6 +92,40 @@ class SecurityTests(unittest.TestCase):
     def test_safe_request_rejects_loopback(self):
         with self.assertRaises(mod.UnsafeURL):
             mod.safe_request(FakeSession([]), "GET", "http://127.0.0.1/file.jpg")
+
+    def test_bilibili_warms_cookie_session_before_calling_apis(self):
+        info = {
+            "code": 0,
+            "data": {"title": "测试视频", "duration": 10,
+                     "pages": [{"cid": 123, "part": "正片", "duration": 10}]},
+        }
+        play = {
+            "code": 0,
+            "data": {"dash": {
+                "video": [{"baseUrl": "https://video.example/avc.m4s",
+                           "codecs": "avc1.64001f", "bandwidth": 1000}],
+                "audio": [{"baseUrl": "https://audio.example/audio.m4s",
+                           "bandwidth": 128000}],
+            }},
+        }
+        session = FakeSession([
+            FakeResponse(200, {}, b"<html></html>"),
+            FakeResponse(200, payload=info),
+            FakeResponse(200, payload=play),
+        ])
+        mod.ALLOW_PRIVATE_URLS = True
+        logs = []
+        items = mod.bilibili_items(
+            session, "https://www.bilibili.com/video/BV1bJUhz6Evi/",
+            "https://www.bilibili.com/video/BV1bJUhz6Evi/", logs.append,
+            threading.Event(),
+        )
+        self.assertEqual(session.calls[0][1], "https://www.bilibili.com/")
+        self.assertIn("api.bilibili.com/x/web-interface/view", session.calls[1][1])
+        self.assertIn("api.bilibili.com/x/player/playurl", session.calls[2][1])
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0].audio_url, "https://audio.example/audio.m4s")
+        self.assertTrue(session.responses == [])
 
     def test_download_file_is_bounded_and_closes_response(self):
         response = FakeResponse(200, {"Content-Length": "3",

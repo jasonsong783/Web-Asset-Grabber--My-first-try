@@ -30,7 +30,7 @@ import time
 import urllib.parse as up
 
 APP_NAME = "网址媒体下载器"
-APP_VER = "2.4"
+APP_VER = "2.5"
 
 IMAGE_EXT = {
     "jpg", "jpeg", "jpe", "jfif", "png", "gif", "webp", "bmp", "tif", "tiff",
@@ -506,6 +506,25 @@ def _json_get(session, url, headers):
     return resp.json()
 
 
+def _warm_bilibili_session(session, log):
+    """先访问 B 站首页取得 buvid 等基础 Cookie，避免接口被 412 风控拦截。"""
+    try:
+        resp = safe_request(
+            session, "GET", "https://www.bilibili.com/",
+            headers={"Accept": "text/html,application/xhtml+xml,*/*;q=0.8"},
+            timeout=(8, 15), stream=True,
+        )
+        try:
+            status = getattr(resp, "status_code", 0)
+            if status != 200:
+                log(f"  B站会话预热返回 HTTP {status}，继续尝试接口")
+        finally:
+            resp.close()
+    except Exception as exc:
+        # 预热只是提高接口成功率，失败时仍保留后续重试机会。
+        log(f"  B站会话预热没成功（{type(exc).__name__}），继续尝试接口")
+
+
 def bilibili_items(session, page_url, base, log, cancel):
     """B 站：网页源码里没有可直接下载的地址（画面和声音是分开的），
     改走官方播放接口取流，下载后用 ffmpeg 合并成一个 mp4。"""
@@ -515,6 +534,7 @@ def bilibili_items(session, page_url, base, log, cancel):
     vid = match.group(1)
     api_headers = {"Referer": "https://www.bilibili.com/", "Origin": "https://www.bilibili.com"}
     query = f"bvid={vid}" if vid.lower().startswith("bv") else f"aid={vid[2:]}"
+    _warm_bilibili_session(session, log)
     try:
         info = _json_get(session, f"https://api.bilibili.com/x/web-interface/view?{query}",
                          api_headers)
